@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+
+# Environment Variables & Credentials
+.env
+.env.*
+!.env.example
+
+# WhatsApp Baileys Auth Session
+auth_info/
+baileys_auth_info/
+
+# Cookie files
+*_cookie.txt
+*cookie*.txt
+
+# Logs & Temporary Files
+logs/
+*.log
+tmp/
+core
+.tmp-scraper
+
+# Backups & Residu
+.bak/
+*.bak
+ai
+ai/
+check.txt
+ytTest.js
+cmd/_*
+_debug.js
+_d.js
+_tip.txt
+
+# Runtime Data & Stats
+data/config.json
+data/commandHits.json
+data/*
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db

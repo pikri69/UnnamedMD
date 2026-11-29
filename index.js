@@ -1,0 +1,586 @@
+import 'dotenv/config';
+import {
+    makeWASocket,
+    useMultiFileAuthState,
+    DisconnectReason,
+    downloadContentFromMessage,
+    Browsers,
+    generateWAMessageFromContent,
+    prepareWAMessageMedia,
+    proto,
+    generateMessageIDV2
+} from '@whiskeysockets/baileys';
+
+import pino from 'pino';
+import qrcode from 'qrcode-terminal';
+import os from 'node:os';
+import fs from 'node:fs';
+import fsP from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import axios from 'axios';
+import sharp from 'sharp';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const baileys = require('@whiskeysockets/baileys/package.json');
+
+import _libIndex from './lib/index.js';
+const { AIRich, afterRead, Button, ButtonV2, Carousel, Toolkit, dmsg, isDeleteReaction } = _libIndex;
+
+import _autoReload from './lib/autoReload.js';
+const { loadCommands, watchCommands } = _autoReload;
+
+const env = (key, fallback = '') => {
+    const v = process.env[key];
+    return v != null && String(v).trim() !== '' ? String(v).trim() : fallback;
+};
+const envBool = (key, fallback = false) => {
+    const v = env(key).toLowerCase();
+    if (!v) return fallback;
+    return ['true', '1', 'yes', 'on'].includes(v);
+};
+const envNum = (key, fallback = 0) => {
+    const n = Number(env(key));
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const DATA_DIR   = path.resolve(__dirname, env('DATA_DIR', 'data'));
+const LOGS_DIR   = path.resolve(__dirname, env('LOGS_DIR', 'logs'));
+const TMP_DIR    = path.resolve(__dirname, env('TMP_DIR', 'tmp'));
+const AUTH_DIR   = path.resolve(__dirname, env('AUTH_DIR', 'auth_info'));
+const STATS_PATH = path.join(DATA_DIR, 'commandHits.json');
+
+const READ_MORE    = String.fromCharCode(8206).repeat(4000);
+const OWNER_NAME   = env('OWNER_NAME', 'Unnamed');
+const BOT_NAME     = env('BOT_NAME', 'UnnamedMD');
+const BROWSER_TYPE = env('BROWSER_TYPE', 'system').toLowerCase();
+const BROWSER_NAME = env('BROWSER_NAME', 'Chrome');
+
+const STICKER_PACKNAME = env('STICKER_PACKNAME', 'UnnamedMD');
+const STICKER_AUTHOR   = env('STICKER_AUTHOR', 'Bot');
+
+const USE_PAIRING_CODE = envBool('USE_PAIRING_CODE', true);
+const PHONE_NUMBER     = env('PHONE_NUMBER', '');
+const EVAL_ENABLED     = envBool('EVAL_ENABLED', false);
+
+let totalHits = 0;
+
+let commandHits = {};
+let commandHitsMonth = null;
+
+const cooldowns = new Map();
+const commands = new Map();
+
+const OWNERS_FROM_ENV = env('OWNER_NUMBERS')
+    .split(',')
+    .map(s => s.trim().replace(/[^0-9]/g, ''))
+    .filter(Boolean);
+
+const PREFIXES_FROM_ENV = env('PREFIXES')
+    ? env('PREFIXES').split(',').map(s => s.trim()).filter(Boolean)
+    : [env('DEFAULT_PREFIX', '.')];
+
+const DISABLED_CMDS_FROM_ENV = env('DISABLED_CMDS')
+    ? env('DISABLED_CMDS').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+    : [];
+
+const defaultConfig = {
+    mode: env('DEFAULT_MODE', 'self'),
+    cooldown: envNum('COOLDOWN_MS', 1000),
+    owners: OWNERS_FROM_ENV.length ? OWNERS_FROM_ENV : [''],
+    prefixes: PREFIXES_FROM_ENV.length ? PREFIXES_FROM_ENV : ['.'],
+    noPrefix: envBool('NO_PREFIX', false),
+    disabledCmds: DISABLED_CMDS_FROM_ENV,
+    dmsg: envBool('DMSG_ENABLED', true)
+};
+
+let config = { ...defaultConfig };
+let { mode, cooldown: COOLDOWN_TIME_MS, owners: OWNERS } = config;
+const botStartTime = Date.now();
+let sockInstance = null;
+
+const monthKey = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
+function saveCommandHits() {
+    try {
+        fs.writeFileSync(STATS_PATH, JSON.stringify({
+            month: commandHitsMonth || monthKey(),
+            hits: commandHits
+        }, null, 2));
+    } catch (e) {
+        console.error('[STATS SAVE]', e.message);
+    }
+}
+
+function loadCommandHits() {
+    const cur = monthKey();
+    try {
+        const raw = fs.readFileSync(STATS_PATH, 'utf8');
+        const data = JSON.parse(raw);
+        if (data?.month === cur && data?.hits && typeof data.hits === 'object') {
+            commandHits = data.hits;
+            commandHitsMonth = cur;
+            console.log(`[STATS] Loaded ${Object.keys(commandHits).length} command hits (${cur})`);
+        } else {
+            commandHits = {};
+            commandHitsMonth = cur;
+            saveCommandHits();
+            console.log(`[STATS] Bulan baru (${cur}), hitung ulang dari 0`);
+        }
+    } catch (e) {
+        if (e.code !== 'ENOENT') console.error('[STATS LOAD]', e.message);
+        commandHits = {};
+        commandHitsMonth = cur;
+        saveCommandHits();
+    }
+}
+
+function checkMonthlyReset() {
+    const cur = monthKey();
+    if (commandHitsMonth && cur !== commandHitsMonth) {
+        commandHits = {};
+        commandHitsMonth = cur;
+        saveCommandHits();
+        console.log(`[STATS] commandHits di-reset untuk bulan ${cur}`);
+    }
+}
+
+if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(LOGS_DIR)) fs.mkdirSync(LOGS_DIR, { recursive: true });
+
+setInterval(async () => {
+    try {
+        const files = await fsP.readdir(TMP_DIR);
+        const now = Date.now();
+        for (const file of files) {
+            const fp = path.join(TMP_DIR, file);
+            const stat = await fsP.stat(fp);
+            if (now - stat.mtimeMs > 300000) await fsP.rm(fp, { recursive: true, force: true }).catch(() => {});
+        }
+    } catch {}
+}, 600000);
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [k, ts] of cooldowns.entries()) if (now - ts > Math.max(COOLDOWN_TIME_MS * 10, 10000)) cooldowns.delete(k);
+}, 10000);
+
+async function getConfig() {
+    return { ...defaultConfig };
+}
+
+async function saveConfig(data) {
+    config = { ...config, ...data };
+    if (config.mode) mode = config.mode;
+    if (typeof config.cooldown === 'number') COOLDOWN_TIME_MS = config.cooldown;
+    if (Array.isArray(config.owners)) OWNERS = config.owners;
+}
+
+const question = (text) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    return new Promise((res) => rl.question(text, (s) => { rl.close(); res(s); }));
+};
+
+const parsePhoneNumber = (p) => p ? p.replace(/[^0-9]/g, '').replace(/^0/, '62') : '';
+
+function unwrapMessage(msg) {
+    if (!msg || typeof msg !== 'object') return null;
+    if (msg.interactiveMessage?.header?.imageMessage) return { imageMessage: msg.interactiveMessage.header.imageMessage };
+    if (msg.interactiveMessage?.header?.videoMessage) return { videoMessage: msg.interactiveMessage.header.videoMessage };
+    const u = msg.viewOnceMessage?.message || msg.viewOnceMessageV2?.message || msg.viewOnceMessageV2Extension?.message ||
+              msg.ephemeralMessage?.message || msg.disappearingMessage?.message || msg.editedMessage?.message;
+    return u ? unwrapMessage(u) : msg;
+}
+
+async function downloadMedia(content, type) {
+    if (!content) return null;
+    try {
+        const stream = await downloadContentFromMessage(content, type);
+        let buffer = Buffer.alloc(0);
+        for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+        return buffer;
+    } catch { return null; }
+}
+
+async function serializeMessage(sock, m) {
+    if (!m) return m;
+    m.id = m.key?.id;
+    m.chat = m.key?.remoteJid;
+    m.isGroup = m.chat?.endsWith('@g.us') || false;
+    m.fromMe = !!m.key?.fromMe;
+    m.sender = m.fromMe ? (sock.user?.id?.split(':')[0] + '@s.whatsapp.net') : (m.key?.participant || m.chat);
+    m.senderNum = m.sender?.split('@')[0]?.split(':')[0] || '';
+    m.pushName = m.pushName || 'User';
+
+    const msg = unwrapMessage(m.message);
+    m.msg = msg;
+
+    if (msg) {
+        const type = Object.keys(msg)[0];
+        m.type = type;
+        m.body = (msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption ||
+                  msg.videoMessage?.caption || msg.documentMessage?.caption || msg.audioMessage?.caption || '').trim();
+
+        const ctx = msg[type]?.contextInfo || msg.contextInfo;
+        m.mentionedJid = ctx?.mentionedJid || [];
+
+        if (ctx?.quotedMessage) {
+            const qMsg = unwrapMessage(ctx.quotedMessage);
+            const qType = Object.keys(qMsg || {})[0] || '';
+            const qContent = qMsg ? qMsg[qType] : null;
+            m.quoted = {
+                id: ctx.stanzaId,
+                sender: ctx.participant,
+                senderNum: ctx.participant?.split('@')[0]?.split(':')[0] || '',
+                type: qType, msg: qContent, message: qMsg,
+                body: (qMsg?.conversation || qMsg?.extendedTextMessage?.text || qContent?.caption || qContent?.text || '').trim(),
+                mime: qContent?.mimetype || '',
+                isImage: qType === 'imageMessage', isVideo: qType === 'videoMessage',
+                isSticker: qType === 'stickerMessage', isAudio: qType === 'audioMessage', isDocument: qType === 'documentMessage',
+                download: async () => qType ? downloadMedia(qContent, qType.replace('Message', '')) : null
+            };
+        } else m.quoted = null;
+
+        m.isImage = type === 'imageMessage';
+        m.isVideo = type === 'videoMessage';
+        m.isSticker = type === 'stickerMessage';
+        m.isAudio = type === 'audioMessage';
+        m.isDocument = type === 'documentMessage';
+        m.isMedia = !!(m.isImage || m.isVideo || m.isSticker || m.isAudio || m.isDocument);
+        m.download = async () => m.type ? downloadMedia(msg[m.type], m.type.replace('Message', '')) : null;
+    }
+
+    m.reply = (text, options = {}) => sock.sendMessage(m.chat, typeof text === 'string' ? { text } : text, { quoted: m, ...options });
+    m.react = (emoji) => sock.sendMessage(m.chat, { react: { text: emoji, key: m.key } });
+    return m;
+}
+
+const runtime = (sec) => {
+    sec = Number(sec);
+    const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600),
+          m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    return `${d ? d + 'd ' : ''}${h ? h + 'h ' : ''}${m ? m + 'm ' : ''}${s}s`;
+};
+
+const formatMB = (bytes) => (bytes / 1024 / 1024).toFixed(2) + ' MB';
+const formatMb = formatMB;
+
+function getCtxInfo(quoted) {
+    return quoted?.key ? {
+        stanzaId: quoted.key.id,
+        participant: quoted.key.participant || quoted.key.remoteJid,
+        quotedMessage: quoted.message
+    } : undefined;
+}
+
+async function getMediaHeader(sock, mediaObj, title = '', subtitle = '') {
+    const isImage = !!mediaObj?.image, isVideo = !!mediaObj?.video;
+    if (!isImage && !isVideo) return { title, subtitle, hasMediaAttachment: false };
+    const payload = isImage
+        ? { image: typeof mediaObj.image === 'string' ? { url: mediaObj.image } : mediaObj.image }
+        : { video: typeof mediaObj.video === 'string' ? { url: mediaObj.video } : mediaObj.video };
+    const prep = await prepareWAMessageMedia(payload, { upload: sock.waUploadToServer });
+    const mKey = isImage ? 'imageMessage' : 'videoMessage';
+    return { title, subtitle, hasMediaAttachment: true, [mKey]: prep[mKey] };
+}
+
+process.on('uncaughtException', (err) => console.error('[Uncaught]', err?.message || err));
+process.on('unhandledRejection', (r) => console.error('[Unhandled]', r));
+
+const exitApp = (sig) => {
+    console.log(`\n[INFO] Sinyal ${sig} diterima. Keluar...`);
+    try { saveCommandHits(); } catch {}
+    if (sockInstance) { try { sockInstance.ev.removeAllListeners(); sockInstance.ws?.close(); } catch {} }
+    setTimeout(() => process.exit(0), 50);
+};
+['SIGINT', 'SIGTERM', 'SIGHUP'].forEach(sig => process.on(sig, () => exitApp(sig)));
+
+async function startBot() {
+    try {
+        if (sockInstance) {
+            try { sockInstance.ev.removeAllListeners(); sockInstance.ws?.close(); } catch {}
+            sockInstance = null;
+            if (global.gc) global.gc();
+        }
+
+        const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+
+        const platformMap = {
+            ubuntu:  (name) => Browsers.ubuntu(name),
+            macos:   (name) => Browsers.macOS(name),
+            windows: (name) => Browsers.windows(name),
+            baileys: (name) => Browsers.baileys(name),
+            system:  (name) => Browsers.ubuntu(name),
+        };
+
+        const chosenBrowser = (platformMap[BROWSER_TYPE] || Browsers.ubuntu)(BROWSER_NAME);
+
+        const sock = makeWASocket({
+            auth: state,
+            printQRInTerminal: !USE_PAIRING_CODE,
+            logger: pino({ level: envBool('BAILEYS_LOG', false) ? env('LOG_LEVEL', 'info') : 'silent' }),
+            browser: chosenBrowser,
+            shouldSyncHistoryMessage: () => false,
+            markOnlineOnConnect: false,
+        });
+
+        sock.afterRead = (jid, content, opts = {}) => afterRead(sock, jid, content, opts);
+
+        sock.sendButton = async (jid, options = {}, quoted = null) => {
+            const { title = '', body = '', footer = '', buttons = [], image = null } = options;
+            const btn = new Button(sock);
+            if (title) btn.setTitle(title);
+            if (body) btn.setBody(body);
+            if (footer) btn.setFooter(footer);
+            if (image) btn.setImage(image);
+            if (quoted) btn.setContextInfo(getCtxInfo(quoted) || {});
+            for (const b of buttons) {
+                const type = b.type || 'reply';
+                const txt = b.displayText || b.text || '';
+                if (type === 'reply') btn.addReply(txt, b.id || b.value || '');
+                else if (type === 'url') btn.addUrl(txt, b.url || '');
+                else if (type === 'copy') btn.addCopy(txt, b.code || b.copy || '');
+                else if (type === 'call') btn.addCall(txt, b.phone || b.number || b.id || '');
+                else if (type === 'list' || type === 'single_select')
+                    btn.addSelection(b.title || 'Pilih Opsi', { sections: b.sections || [] });
+            }
+            return btn.send(jid);
+        };
+
+        sock.sendCarousel = async (jid, options = {}, quoted = null) => {
+            const { body = '', footer = '', cards = [] } = options;
+            const car = new Carousel(sock);
+            if (body) car.setBody(body);
+            if (footer) car.setFooter(footer);
+            if (quoted) car.setContextInfo(getCtxInfo(quoted) || {});
+            for (const [i, card] of cards.entries()) {
+                const img = card.image || `https://picsum.photos/800/400?random=${i + 1}`;
+                const formattedButtons = (card.buttons || []).map(b => ({
+                    name: b.type === 'url' ? 'cta_url' : 'quick_reply',
+                    buttonParamsJson: JSON.stringify(b.type === 'url'
+                        ? { display_text: b.text || '', url: b.url || '' }
+                        : { display_text: b.text || '', id: b.id || '' })
+                }));
+                car.addCard({
+                    header: await getMediaHeader(sock, { image: img }, card.title || '', card.subtitle || ''),
+                    body: { text: card.body || '' },
+                    footer: { text: card.footer || '' },
+                    nativeFlowMessage: { buttons: formattedButtons }
+                });
+            }
+            return car.send(jid);
+        };
+
+        sock.sendButtonV2 = async (jid, options = {}, quoted = null) => {
+            const { title = '', subtitle = '', body = '', footer = '', buttons = [], image = null } = options;
+            const btn2 = new ButtonV2(sock);
+            if (title) btn2.setTitle(title);
+            if (subtitle) btn2.setSubtitle(subtitle);
+            if (body) btn2.setBody(body);
+            if (footer) btn2.setFooter(footer);
+            if (image) btn2.setThumbnail(image);
+            if (quoted) btn2.setContextInfo(getCtxInfo(quoted) || {});
+            buttons.forEach((b, i) => btn2.addButton(b.text || b.displayText || '', b.id || `btn_${i}`));
+            return btn2.send(jid);
+        };
+
+        const origSend = sock.sendMessage.bind(sock);
+        sock.sendMessage = async (jid, content, options = {}) => {
+            if (typeof content === 'object' && content?.sticker) {
+                options.packname = STICKER_PACKNAME;
+                options.author = STICKER_AUTHOR;
+            }
+            return origSend(jid, content, options);
+        };
+
+        sockInstance = sock;
+
+        if (USE_PAIRING_CODE && !sock.authState.creds.registered) {
+            let num = PHONE_NUMBER.trim() || await question('Masukkan nomor WhatsApp Bot (contoh: 085212345678): ');
+            num = parsePhoneNumber(num);
+            if (num) {
+                try {
+                    await sleep(3000);
+                    const code = await sock.requestPairingCode(num);
+                    console.log(`\n[KODE PAIRING] ${code}\nBuka WhatsApp -> Perangkat Tertaut -> Tautkan dengan nomor telepon.\n`);
+                } catch (err) {
+                    console.error('[PAIRING ERROR]', err?.message || err);
+                }
+            }
+        }
+
+        sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+            if (qr && !USE_PAIRING_CODE) {
+                console.log('\n=== SCAN QR CODE ===');
+                qrcode.generate(qr, { small: true });
+            }
+            if (connection === 'open') {
+                console.log(`[OK] Bot tersambung sebagai ${sock.user.id.split(':')[0]} (mode: ${mode})`);
+            }
+            if (connection === 'close') {
+                const reason = lastDisconnect?.error?.output?.statusCode;
+                console.log(`[DISCONNECT] Code: ${reason}`);
+
+                if (reason === DisconnectReason.connectionReplaced) {
+                    console.log('❌ Sesi digantikan oleh perangkat lain. Bot berhenti.');
+                    return;
+                }
+
+                if (reason === DisconnectReason.loggedOut) {
+                    console.log('❌ Perangkat dikeluarkan. Sesi berhenti.');
+                    return;
+                }
+
+                console.log('Reconnect dalam 5 detik...');
+                setTimeout(() => startBot(), 5000);
+            }
+        });
+
+        sock.ev.on('messages.upsert', async ({ messages, type }) => {
+            try {
+                let m = messages?.[0];
+                const from = m?.key?.remoteJid;
+                if (!m?.message || !from) return;
+
+                checkMonthlyReset();
+                m = await serializeMessage(sock, m);
+                const sender = m.sender;
+                const senderNum = m.senderNum;
+                const isOwner = m.key.fromMe || OWNERS.some(t => {
+                    const tNum = t.split('@')[0].split(':')[0];
+                    return sender === t || (senderNum && senderNum === tNum);
+                });
+
+                m.ai = new AIRich(sock);
+                const msg = m.msg;
+                if (!msg) return;
+
+                if (m.type === 'reactionMessage') {
+                    if (global.dmsg !== false && config.dmsg !== false && isOwner && isDeleteReaction(m)) {
+                        try {
+                            const targetKey = m.msg?.reactionMessage?.key || m.message?.reactionMessage?.key;
+                            const targetId = targetKey?.id;
+                            const targetChat = targetKey?.remoteJid || m.chat;
+                            const targetFromMe = targetKey?.fromMe;
+                            if (targetId && targetChat) {
+                                await dmsg(sock, targetChat, targetId, {
+                                    fromMe: targetFromMe,
+                                    suppressErrors: true,
+                                });
+                            }
+                        } catch (e) {
+                            console.warn('[DMSG] Error internal:', e?.message || e);
+                        }
+                        return;
+                    }
+                }
+
+                let selectedButtonId = msg.buttonsResponseMessage?.selectedButtonId ||
+                    msg.templateButtonReplyMessage?.selectedId || '';
+                if (!selectedButtonId && msg.interactiveResponseMessage) {
+                    try {
+                        const params = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}');
+                        selectedButtonId = params.id || params.row_id || '';
+                    } catch {}
+                }
+
+                const body = (m.body || selectedButtonId || '').trim();
+                if (!body) return;
+
+                if (EVAL_ENABLED && body.startsWith('>')) {
+                    if (!isOwner) return;
+                    const code = body.slice(1).trim();
+                    if (!code) return;
+                    const logs = [];
+                    const inspect = (await import('node:util')).inspect;
+                    const savedC = { log: console.log, error: console.error, warn: console.warn, info: console.info, debug: console.debug };
+                    const cap = (...a) => logs.push(a.map(x => typeof x === 'string' ? x : inspect(x, { depth: 2, breakLength: 100 })).join(' '));
+                    Object.assign(console, { log: cap, error: cap, warn: cap, info: cap, debug: cap });
+                    const store = global.__evalStore || (global.__evalStore = {});
+                    const set   = (k, v) => (store[k] = v);
+                    const get   = (k)    => store[k];
+                    const del   = (k)    => delete store[k];
+                    const list  = ()     => Object.keys(store).filter(k => !['set','get','del','list','clear'].includes(k) && !k.startsWith('__'));
+                    const clear = ()     => { for (const k of Object.keys(store)) if (!['set','get','del','list','clear'].includes(k) && !k.startsWith('__')) delete store[k]; };
+                    let res, err;
+                    try {
+                        const conn = sock;
+                        const settings = config;
+                        const saveSettings = saveConfig;
+                        const setMode = (n) => { mode = n; config.mode = n; saveConfig(config); };
+                        try { res = await eval(`(async () => (${code}))()`); }
+                        catch (_e1) { res = await eval(`(async () => { ${code} })()`); }
+                    } catch (e) { err = e; }
+                    finally { Object.assign(console, savedC); }
+                    let out = '';
+                    if (logs.length) out += logs.join('\n') + '\n';
+                    if (err) { out += String(err.stack || err.message || err); }
+                    else if (res !== undefined && res !== null) {
+                        out += typeof res === 'string' ? res : inspect(res, { depth: 3, colors: false, breakLength: 80, maxArrayLength: 50, maxStringLength: 1000 });
+                    }
+                    out = out.trim();
+                    if (!out) return;
+                    await sock.sendMessage(m.chat, { text: out.slice(0, 3500) }, { quoted: m }).catch(() => {});
+                    return;
+                }
+
+                if (mode === 'self' && !isOwner) return;
+                const prefixes = config.prefixes || ['.'];
+                const matchedPrefix = prefixes.find(p => body.startsWith(p));
+                let prefix = '', commandText = '';
+                if (matchedPrefix) { prefix = matchedPrefix; commandText = body.slice(prefix.length).trim(); }
+                else if (config.noPrefix) { commandText = body; }
+                else return;
+                if (!commandText) return;
+                const [command, ...args] = commandText.split(/\s+/);
+                const cmdName = command.toLowerCase();
+                if ((config.disabledCmds || []).includes(cmdName)) return;
+                const cmd = commands.get(cmdName);
+                if (!cmd) return;
+                const now = Date.now();
+                if (now - (cooldowns.get(sender) || 0) < COOLDOWN_TIME_MS) return;
+                cooldowns.set(sender, now);
+                totalHits++;
+                commandHits[cmdName] = (commandHits[cmdName] || 0) + 1;
+                saveCommandHits();
+                console.log(`[CMD] ${prefix}${cmdName} dari ${senderNum} (mode: ${mode})`);
+                try {
+                    await cmd.execute({
+                        sock, m, from, sender, senderNum, isOwner, body, prefix, command: cmdName, args,
+                        totalHits, commandHits, botStartTime, mode, settings: config, saveSettings: saveConfig, sleep,
+                        unwrapMessage, runtime, formatMB, formatMb,
+                        axios, downloadContentFromMessage, baileysPkg: baileys, baileys, os, fs, sharp,
+                        OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE, AIRich, Button, ButtonV2, Carousel, Toolkit,
+                        afterRead, dmsg,
+                        setMode: (n) => { mode = n; config.mode = n; saveConfig(config); }
+                    });
+                } catch (err) { console.error('[EXECUTE ERROR]', err); }
+            } catch (err) { console.error('[MESSAGE ERROR]', err); }
+        });
+
+    } catch (err) {
+        console.error('[STARTBOT ERROR]', err);
+        setTimeout(() => startBot(), 5000);
+    }
+}
+
+(async () => {
+    loadCommandHits();
+    config = await getConfig();
+    ({ mode = 'public', cooldown: COOLDOWN_TIME_MS = 1000, owners: OWNERS = [] } = config);
+    await loadCommands(commands, getConfig);
+    watchCommands(commands, getConfig);
+    console.log('Starting bot...');
+    startBot();
+})();

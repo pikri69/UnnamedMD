@@ -1,0 +1,34 @@
+{
+  "name": "bot",
+  "version": "1.0.0",
+  "description": "UnnamedMD.",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "Fiqri Alzulhaq",
+  "license": "MIT",
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@samuraitruong/php-cookie-challenge": "^0.0.4",
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "axios": "^1.21.1",
+    "dotenv": "^18.0.10",
+    "form-data": "^4.0.6",
+    "node-webpmux": "^3.2.1",
+    "pdfkit": "^0.21.0",
+    "pino": "^10.4.0",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.35.5",
+    "wa-sticker-formatter": "^5.0.0",
+    "yt-dlp-exec": "^1.0.2"
+  },
+  "allowScripts": {
+    "@whiskeysockets/baileys@7.0.0-rc14": true,
+    "protobufjs@7.6.6": true,
+    "yt-dlp-exec@1.0.2": true
+  }
+}
