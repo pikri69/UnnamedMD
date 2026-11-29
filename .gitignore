@@ -28,10 +28,7 @@ ai
 ai/
 check.txt
 ytTest.js
-cmd/_*
-_debug.js
-_d.js
-_tip.txt
+_*
 
 # Runtime Data & Stats
 data/config.json

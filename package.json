@@ -13,7 +13,6 @@
   "license": "MIT",
   "dependencies": {
     "@napi-rs/canvas": "^1.2.1",
-    "@samuraitruong/php-cookie-challenge": "^0.0.4",
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "axios": "^1.21.1",
     "dotenv": "^18.0.10",

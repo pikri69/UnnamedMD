@@ -103,6 +103,7 @@ let config = { ...defaultConfig };
 let { mode, cooldown: COOLDOWN_TIME_MS, owners: OWNERS } = config;
 const botStartTime = Date.now();
 let sockInstance = null;
+let cachedPairingNumber = '';
 
 const monthKey = () => {
     const d = new Date();
@@ -314,6 +315,14 @@ async function startBot() {
 
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
+        let pairingNum = '';
+        let pairingRequested = false;
+        if (USE_PAIRING_CODE && !state.creds.registered) {
+            const rawNum = PHONE_NUMBER.trim() || cachedPairingNumber || await question('Masukkan nomor WhatsApp Bot (contoh: 6281234567890): ');
+            pairingNum = parsePhoneNumber(rawNum);
+            if (pairingNum) cachedPairingNumber = pairingNum;
+        }
+
         const platformMap = {
             ubuntu:  (name) => Browsers.ubuntu(name),
             macos:   (name) => Browsers.macOS(name),
@@ -326,7 +335,7 @@ async function startBot() {
 
         const sock = makeWASocket({
             auth: state,
-            printQRInTerminal: !USE_PAIRING_CODE,
+            printQRInTerminal: false,
             logger: pino({ level: envBool('BAILEYS_LOG', false) ? env('LOG_LEVEL', 'info') : 'silent' }),
             browser: chosenBrowser,
             shouldSyncHistoryMessage: () => false,
@@ -404,28 +413,26 @@ async function startBot() {
 
         sockInstance = sock;
 
-        if (USE_PAIRING_CODE && !sock.authState.creds.registered) {
-            let num = PHONE_NUMBER.trim() || await question('Masukkan nomor WhatsApp Bot (contoh: 085212345678): ');
-            num = parsePhoneNumber(num);
-            if (num) {
-                try {
-                    await sleep(3000);
-                    const code = await sock.requestPairingCode(num);
-                    console.log(`\n[KODE PAIRING] ${code}\nBuka WhatsApp -> Perangkat Tertaut -> Tautkan dengan nomor telepon.\n`);
-                } catch (err) {
-                    console.error('[PAIRING ERROR]', err?.message || err);
-                }
-            }
-        }
-
         sock.ev.on('creds.update', saveCreds);
 
         sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-            if (qr && !USE_PAIRING_CODE) {
-                console.log('\n=== SCAN QR CODE ===');
-                qrcode.generate(qr, { small: true });
+            if (qr) {
+                if (USE_PAIRING_CODE && pairingNum && !sock.authState.creds.registered && !pairingRequested) {
+                    pairingRequested = true;
+                    try {
+                        const code = await sock.requestPairingCode(pairingNum);
+                        console.log(`\n[KODE PAIRING] ${code}\nBuka WhatsApp -> Perangkat Tertaut -> Tautkan dengan nomor telepon.\n`);
+                    } catch (err) {
+                        pairingRequested = false;
+                        console.error('[PAIRING ERROR]', err?.message || err);
+                    }
+                } else if (!USE_PAIRING_CODE) {
+                    console.log('\n=== SCAN QR CODE ===');
+                    qrcode.generate(qr, { small: true });
+                }
             }
             if (connection === 'open') {
+                cachedPairingNumber = '';
                 console.log(`[OK] Bot tersambung sebagai ${sock.user.id.split(':')[0]} (mode: ${mode})`);
             }
             if (connection === 'close') {

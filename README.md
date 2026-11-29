@@ -120,6 +120,13 @@ Salin `.env.example` menjadi `.env`, lalu sesuaikan variabel penting berikut:
   - **`GEMINI_API_KEYS`** – Diperlukan jika ingin menggunakan fitur AI (`ai`), mendukung multi-key (pisahkan dengan koma).
   - **`KYZOAPI_URL` & `KYZOAPI_KEY`** – Diperlukan jika ingin menggunakan fitur `memora` dan `scraper`.
 
+## Catatan
+
+Jika bot mengalami kendala, atau bot ter-log out, maka hapus folder auth nya dengan:
+```bash
+rm -rf auth_info
+```
+
 ---
 
 ## 📄 Lisensi
