@@ -1,3 +1,4 @@
+
 export default {
     name: 'help',
     aliases: ['menu'],
@@ -46,7 +47,6 @@ ${READ_MORE}⚙️ *Sistem & Owner*
 • \`.ping\` : Cek latensi & respon bot
 • \`.self\` / \`.public\` : Ubah mode akses bot
 • \`.setprefix <prefix>\` : Ubah prefix perintah bot
-• \`.temagc\` : Ganti tema obrolan grup
 • \`.help\` / \`.menu\` : Menampilkan daftar perintah`;
 
         await sock.sendMessage(from, { text: menuText }, { quoted: m });

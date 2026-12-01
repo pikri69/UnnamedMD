@@ -37,7 +37,7 @@ package.json # Daftar dependensi
    ```
 2. **Install dependensi**
    ```bash
-   pkg install nodejs-lts ffmpeg yt-dlp git -y
+   pkg install nodejs-lts ffmpeg yt-dlp git libwebp -y
    ```
 3. **Clone repository**
    ```bash

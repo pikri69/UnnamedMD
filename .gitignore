@@ -24,17 +24,13 @@ core
 # Backups & Residu
 .bak/
 *.bak
-ai
-ai/
-check.txt
-ytTest.js
 _*
 
 # Runtime Data & Stats
 data/config.json
 data/commandHits.json
 data/*
-
+output/*
 # OS & Editor Files
 .DS_Store
 Thumbs.db
