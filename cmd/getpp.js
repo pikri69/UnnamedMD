@@ -31,7 +31,11 @@ export default {
             if (ppUrl) {
                 await sock.sendMessage(
                     from,
-                    { image: { url: ppUrl }, caption: `🖼️ *Foto Profil:* @${targetJid.split('@')[0]}`, mentions: [targetJid] },
+                    {
+                        image: { url: ppUrl },
+                        caption: `🖼️ *Foto Profil:* @${targetJid.split('@')[0]}\n🔗 *URL:* ${ppUrl}`,
+                        mentions: [targetJid]
+                    },
                     { quoted: m }
                 );
                 await sock.sendMessage(from, { react: { text: '✅', key: m.key } });

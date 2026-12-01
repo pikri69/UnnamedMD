@@ -12,6 +12,7 @@
   "author": "Fiqri Alzulhaq",
   "license": "MIT",
   "dependencies": {
+    "@img/sharp-wasm32": "^0.35.6",
     "@napi-rs/canvas": "^1.2.1",
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "axios": "^1.21.1",

@@ -8,7 +8,9 @@ import {
     generateWAMessageFromContent,
     prepareWAMessageMedia,
     proto,
-    generateMessageIDV2
+    generateMessageIDV2,
+    fetchLatestWaWebVersion,
+    fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
 
 import pino from 'pino';
@@ -27,7 +29,7 @@ const require = createRequire(import.meta.url);
 const baileys = require('@whiskeysockets/baileys/package.json');
 
 import _libIndex from './lib/index.js';
-const { AIRich, afterRead, Button, ButtonV2, Carousel, Toolkit, dmsg, isDeleteReaction } = _libIndex;
+const { AIRich, afterRead, Button, ButtonV2, Carousel, Toolkit, dmsg, isDeleteReaction, sticker, addExif, StickerTypes } = _libIndex;
 
 import _autoReload from './lib/autoReload.js';
 const { loadCommands, watchCommands } = _autoReload;
@@ -61,8 +63,8 @@ const BOT_NAME     = env('BOT_NAME', 'UnnamedMD');
 const BROWSER_TYPE = env('BROWSER_TYPE', 'system').toLowerCase();
 const BROWSER_NAME = env('BROWSER_NAME', 'Chrome');
 
-const STICKER_PACKNAME = env('STICKER_PACKNAME', 'UnnamedMD');
-const STICKER_AUTHOR   = env('STICKER_AUTHOR', 'Bot');
+const STICKER_PACKNAME = process.env.STICKER_PACKNAME ?? 'UnnamedMD';
+const STICKER_AUTHOR   = process.env.STICKER_AUTHOR ?? 'Bot';
 
 const USE_PAIRING_CODE = envBool('USE_PAIRING_CODE', true);
 const PHONE_NUMBER     = env('PHONE_NUMBER', '');
@@ -333,7 +335,11 @@ async function startBot() {
 
         const chosenBrowser = (platformMap[BROWSER_TYPE] || Browsers.ubuntu)(BROWSER_NAME);
 
+        const { version, isLatest } = await fetchLatestWaWebVersion().catch(() => fetchLatestBaileysVersion());
+        //console.log('[WA VERSION]', version, 'isLatest:', isLatest);
+
         const sock = makeWASocket({
+            version,
             auth: state,
             printQRInTerminal: false,
             logger: pino({ level: envBool('BAILEYS_LOG', false) ? env('LOG_LEVEL', 'info') : 'silent' }),
@@ -404,9 +410,44 @@ async function startBot() {
 
         const origSend = sock.sendMessage.bind(sock);
         sock.sendMessage = async (jid, content, options = {}) => {
-            if (typeof content === 'object' && content?.sticker) {
-                options.packname = STICKER_PACKNAME;
-                options.author = STICKER_AUTHOR;
+            if (content && typeof content === 'object' && content.sticker && !content.skipStickerOverride) {
+                const rawInput = (typeof content.sticker === 'object' && !Buffer.isBuffer(content.sticker) && content.sticker.url)
+                    ? content.sticker.url
+                    : content.sticker;
+
+                const packname = content.packname ?? options.packname ?? STICKER_PACKNAME;
+                const author = content.author ?? options.author ?? STICKER_AUTHOR;
+                const stickerOpts = {
+                    packname,
+                    author,
+                    categories: content.categories ?? options.categories ?? [''],
+                    type: content.stickerType ?? options.stickerType ?? 'full',
+                    quality: content.quality ?? options.quality ?? 75,
+                    background: content.background ?? options.background ?? '#00000000',
+                    extra: content.extra ?? options.extra ?? {},
+                    fps: content.fps ?? options.fps ?? 12,
+                    maxDuration: content.maxDuration ?? options.maxDuration ?? 8,
+                    forceFfmpeg: content.forceFfmpeg ?? options.forceFfmpeg ?? false,
+                    trimLastFrame: content.trimLastFrame ?? options.trimLastFrame ?? false,
+                    maxFrameDelayMs: content.maxFrameDelayMs ?? options.maxFrameDelayMs ?? null
+                };
+
+                const stickerBuf = await sticker(rawInput, stickerOpts);
+                const cleanContent = { ...content, sticker: stickerBuf };
+                delete cleanContent.packname;
+                delete cleanContent.author;
+                delete cleanContent.categories;
+                delete cleanContent.stickerType;
+                delete cleanContent.quality;
+                delete cleanContent.background;
+                delete cleanContent.extra;
+                delete cleanContent.fps;
+                delete cleanContent.maxDuration;
+                delete cleanContent.forceFfmpeg;
+                delete cleanContent.trimLastFrame;
+                delete cleanContent.maxFrameDelayMs;
+
+                return origSend(jid, cleanContent, options);
             }
             return origSend(jid, content, options);
         };
@@ -437,7 +478,9 @@ async function startBot() {
             }
             if (connection === 'close') {
                 const reason = lastDisconnect?.error?.output?.statusCode;
-                console.log(`[DISCONNECT] Code: ${reason}`);
+                // console.log(`[DISCONNECT] Code: ${reason}`);
+                console.log(`[DISCONNECT] Code: ${reason} | ${lastDisconnect?.error?.message || ''}`);
+
 
                 if (reason === DisconnectReason.connectionReplaced) {
                     console.log('❌ Sesi digantikan oleh perangkat lain. Bot berhenti.');
@@ -568,6 +611,7 @@ async function startBot() {
                         totalHits, commandHits, botStartTime, mode, settings: config, saveSettings: saveConfig, sleep,
                         unwrapMessage, runtime, formatMB, formatMb,
                         axios, downloadContentFromMessage, baileysPkg: baileys, baileys, os, fs, sharp,
+                        sticker, addExif, StickerTypes,
                         OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE, AIRich, Button, ButtonV2, Carousel, Toolkit,
                         afterRead, dmsg,
                         setMode: (n) => { mode = n; config.mode = n; saveConfig(config); }

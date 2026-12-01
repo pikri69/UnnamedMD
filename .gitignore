@@ -24,10 +24,6 @@ core
 # Backups & Residu
 .bak/
 *.bak
-ai
-ai/
-check.txt
-ytTest.js
 _*
 
 # Runtime Data & Stats

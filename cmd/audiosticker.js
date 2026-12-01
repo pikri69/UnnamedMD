@@ -177,8 +177,19 @@ const isAudioMsg = (msgObj) => {
     return Boolean(msgObj.isAudio || msgObj.type === 'audioMessage' || mime.startsWith('audio/'));
 };
 
-const isVideoMsg = (msgObj) => {
+const isGifMsg = (msgObj) => {
     if (!msgObj) return false;
+    const mime = msgObj.mime || msgObj.msg?.mimetype || msgObj.msg?.videoMessage?.mimetype || '';
+    return Boolean(
+        msgObj.isGif ||
+        msgObj.msg?.gifPlayback ||
+        msgObj.msg?.videoMessage?.gifPlayback ||
+        mime.includes('gif')
+    );
+};
+
+const isVideoMsg = (msgObj) => {
+    if (!msgObj || isGifMsg(msgObj)) return false;
     const mime = msgObj.mime || msgObj.msg?.mimetype || msgObj.msg?.videoMessage?.mimetype || '';
     return Boolean(msgObj.isVideo || msgObj.type === 'videoMessage' || mime.startsWith('video/'));
 };
@@ -189,6 +200,7 @@ const isVisualTarget = (msgObj) => {
     return Boolean(
         msgObj.isImage ||
         msgObj.isVideo ||
+        msgObj.isGif ||
         msgObj.isSticker ||
         mime.startsWith('image/') ||
         mime.startsWith('video/')
@@ -227,7 +239,7 @@ export default {
                       '• Reply video dengan: `.audiosticker` *(Otomatis pakai video & audionya)*\n' +
                       '• Reply audio dengan: `.audiosticker`\n' +
                       '• Kirim gambar/video/GIF dengan caption `.audiosticker` sambil reply audio\n' +
-                      '• Reply stiker/video/gambar lalu kirim audio dengan caption `.audiosticker`\n' +
+                      '• Reply stiker/video/gambar/GIF lalu kirim audio dengan caption `.audiosticker`\n' +
                       '• Reply audio/video + link media: `.audiosticker https://...`'
             }, { quoted: m });
         }
@@ -289,7 +301,12 @@ export default {
                 waveform[i] = Math.floor(Math.sin((i / 64) * Math.PI) * 75 + 15);
             }
 
-            const stickerBuf = await sticker(visualBuf, { maxDuration: MAX_AUDIO_DURATION });
+            const stickerBuf = await sticker(visualBuf, {
+                maxDuration: MAX_AUDIO_DURATION,
+                fps: 10,
+                quality: 60,
+                forceFfmpeg: true
+            });
 
             const pngThumb = await sharp(stickerBuf, { page: 0 })
                 .resize(32, 32)
