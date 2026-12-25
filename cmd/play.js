@@ -1,9 +1,14 @@
-//const spotty = require('spotify-url-info')(fetch);
-//const yts = require('yt-search');
-//const ytdl = require('@distube/ytdl-core');
+import { createRequire } from 'node:module';
+import spotifyUrlInfo from 'spotify-url-info';
+import yts from 'yt-search';
+
+const require = createRequire(import.meta.url);
+const ytdl = require('@distube/ytdl-core');
+const spotty = spotifyUrlInfo(fetch);
+
 export default {
     name: 'play',
-    aliases: ['spotify', 'p'],
+    aliases: ['song'],
 
     async execute(ctx) {
         const { sock, m, from, args } = ctx;

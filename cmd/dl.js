@@ -7,7 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import axios from 'axios';
-import __mod1__ from 'yt-dlp-exec';
+import __mod1__ from '../lib/ytdlp.js';
 const { create } = __mod1__;
 import { prepareWAMessageMedia } from '@whiskeysockets/baileys';
 const youtubeDl = create('yt-dlp');

@@ -10,7 +10,7 @@ export default {
         // Utilitas         : unwrapMessage, runtime, formatMB, formatMb
         // Library/Module   : axios, downloadContentFromMessage, baileysPkg, baileys, os, fs, sharp
         // Konstanta & UI   : OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE,
-        //                    AIRich, Button, ButtonV2, Carousel, Toolkit, afterRead, dmsg
+        //                    AIRich, Button, ButtonV2, Carousel, Toolkit, afterRead
         //
         // Properti & helper pada `m` (serializeMessage):
         // m.id, m.chat, m.isGroup, m.fromMe, m.sender, m.senderNum, m.pushName,

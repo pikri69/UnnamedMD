@@ -8,27 +8,38 @@
     "start": "node index.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "keywords": [],
-  "author": "Fiqri Alzulhaq",
+  "keywords": [
+    "Bot",
+    "WhatsApp"
+  ],
+  "author": "pikri69",
   "license": "MIT",
   "dependencies": {
+    "@distube/ytdl-core": "^5.2.3",
     "@img/sharp-wasm32": "^0.35.6",
     "@napi-rs/canvas": "^1.2.1",
-    "@whiskeysockets/baileys": "^7.0.0-rc14",
-    "axios": "^1.21.1",
+    "@whiskeysockets/baileys": "^7.2.4",
+    "axios": "^1.22.0",
     "dotenv": "^18.0.10",
-    "form-data": "^4.0.6",
+    "form-data": "^4.0.7",
+    "link-preview-js": "^4.0.4",
+    "lru-cache": "^11.6.3",
+    "mammoth": "^1.13.1",
     "node-webpmux": "^3.2.1",
+    "pdfjs-dist": "^6.5.438",
     "pdfkit": "^0.21.0",
     "pino": "^10.4.0",
     "qrcode-terminal": "^0.12.0",
-    "sharp": "^0.35.5",
+    "scripts": "^0.1.0",
+    "sharp": "^0.35.6",
+    "spotify-url-info": "^3.3.3",
     "wa-sticker-formatter": "^5.0.0",
-    "yt-dlp-exec": "^1.0.2"
+    "word-extractor": "^1.0.4",
+    "yt-search": "^2.13.1"
   },
   "allowScripts": {
-    "@whiskeysockets/baileys@7.0.0-rc14": true,
     "protobufjs@7.6.6": true,
-    "yt-dlp-exec@1.0.2": true
+    "yt-dlp-exec@1.0.2": true,
+    "@whiskeysockets/baileys@7.2.4": true
   }
 }

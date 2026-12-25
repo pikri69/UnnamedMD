@@ -1,145 +1,92 @@
 # UnnamedMD
 
-Bot ini merupakan **WhatsApp multi‑function** berbasis ECMAScript Modules (ESM) yang dibangun dengan @whiskeysockets/baileys. Ia dirancang untuk berjalan di Termux (Android) maupun di server Linux/VPS.
+Bot WhatsApp multi-device berbasis ESM menggunakan `@whiskeysockets/baileys`, dirancang untuk berjalan di Termux (Android) maupun server Linux/VPS.
 
----
-
-## ✨ Fitur
-
-- 🛠️ **Plugin bawaan** di folder `cmd/` sudah ada banyak plugin bawaan
-- 📚 **Library inti** terdapat banyak library bawaan di `lib/`
-
----
-
-## 📂 Struktur Proyek
+## Struktur Proyek
 
 ```text
-assets/      # Gambar aset visual
-cmd/         # Plugin command (ESM)
-data/        # Penyimpanan data lokal JSON (hits, dsb.)
-lib/         # Modul inti (autoReload, toolkit, …)
-index.js     # Entry point & koneksi Baileys
-template.js  # Template dasar untuk plugin baru
-.env.example # Contoh konfigurasi environment
-package.json # Daftar dependensi
+assets/       # Aset gambar
+cmd/          # Plugin command (ESM, auto-reload)
+data/         # Penyimpanan lokal (config, hits, kontak)
+lib/          # Helper & modul inti (auth sqlite, album, converter, dll.)
+index.js      # Entry point & koneksi Baileys
+template.js   # Template dasar untuk membuat plugin baru
+.env.example  # Contoh konfigurasi environment
+package.json  # Daftar dependensi
 ```
 
----
+## Persiapan & Instalasi
 
-## ⚙️ Instalasi & Menjalankan Bot
+> Butuh **Node.js >= 22.5** (disarankan v24 LTS) karena autentikasi SQLite memakai modul bawaan `node:sqlite`.
 
 <details>
-<summary>Instalasi Termux</summary>
+<summary>Termux (Android)</summary>
 
-1. **Upgrade** - Tekan enter saja jika ada pertanyaan
+1. Update paket & install dependensi sistem:
    ```bash
-   pkg update && pkg upgrade
+   pkg update && pkg upgrade -y
+   pkg install nodejs-lts ffmpeg yt-dlp git libwebp x264 -y
    ```
-2. **Install dependensi**
+2. Clone repo dan install dependensi Node.js:
    ```bash
-   pkg install nodejs-lts ffmpeg yt-dlp git libwebp -y
-   ```
-3. **Clone repository**
-   ```bash
-   git clone https://github.com/pikri69/UnnamedMD.git && cd bot
-   ```
-4. **Pasang dependensi Node.js**
-   ```bash
+   git clone https://github.com/pikri69/UnnamedMD.git && cd UnnamedMD
    npm install
-   ```
-5. **Dependensi tambahan** - diperlukan untuk pemrosesan gambar dengan Sharp pada arsitektur wasm32.
-   ```bash
    npm install @img/sharp-wasm32
    ```
-6. **Konfigurasi environment**
-   ```bash
-   cp .env.example .env && nano .env  # sesuaikan token, nomor, dsb.
-   ```
-7. **Jalankan bot**
-   ```bash
-   node index.js
-   ```
-</details>
-
-<details>
-<summary>Instalasi Debian / Ubuntu</summary>
-
-1. **Perbarui paket sistem**
-   ```bash
-   sudo apt update && sudo apt upgrade -y
-   ```
-2. **Pasang Node.js LTS (v20+)**
-   ```bash
-   curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash -
-   sudo apt install -y nodejs
-   ```
-   > Baileys membutuhkan Node.js 20.0.0 atau lebih baru.
-3. **Pasang dependensi sistem**
-   ```bash
-   sudo apt install -y ffmpeg webp build-essential python3 python3-pip
-   ```
-4. **Pasang `yt-dlp` (pilihan)**
-   - **APT (stabil)**
-     ```bash
-     sudo apt install -y yt-dlp
-     ```
-   - **PPA (lebih baru)**
-     ```bash
-     sudo add-apt-repository ppa:tomtomtom/yt-dlp -y
-     sudo apt update && sudo apt install -y yt-dlp
-     ```
-   - **pipx (rekomendasi, terisolasi)**
-     ```bash
-     sudo apt install -y pipx
-     pipx install yt-dlp
-     ```
-5. **Clone repository & instal dependensi Node.js**
-   ```bash
-   git clone https://github.com/pikri69/Unnamed.git && cd bot
-   npm install
-   ```
-6. **Konfigurasi environment**
+3. Salin konfigurasi `.env` dan sesuaikan isinya:
    ```bash
    cp .env.example .env && nano .env
    ```
-7. **Jalankan bot**
+4. Jalankan bot:
    ```bash
    node index.js
    ```
+
 </details>
 
----
+<details>
+<summary>Debian / Ubuntu</summary>
 
-## 🔧 Konfigurasi (`.env`)
+1. Update sistem & pasang Node.js v24 LTS:
+   ```bash
+   sudo apt update && sudo apt upgrade -y
+   curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+   sudo apt install -y nodejs
+   ```
+2. Pasang dependensi sistem (`ffmpeg`, `webp`, `yt-dlp`, dll.):
+   ```bash
+   sudo apt install -y ffmpeg webp build-essential python3 python3-pip yt-dlp
+   ```
+3. Clone repo, install dependensi, dan atur `.env`:
+   ```bash
+   git clone https://github.com/pikri69/UnnamedMD.git && cd UnnamedMD
+   npm install
+   cp .env.example .env && nano .env
+   ```
+4. Jalankan bot:
+   ```bash
+   node index.js
+   ```
 
-Salin `.env.example` menjadi `.env`, lalu sesuaikan variabel penting berikut:
+</details>
 
-- **`OWNER_NUMBERS`** – Nomor WhatsApp owner (format internasional `628xxx`, pisahkan dengan koma jika lebih dari satu).
-- **`USE_PAIRING_CODE`** – Set `true` untuk login via *pairing code*, atau set `false` untuk login via *QR code*.
-- **API Key (Opsional):**
-  - **`GEMINI_API_KEYS`** – Diperlukan jika ingin menggunakan fitur AI (`ai`), mendukung multi-key (pisahkan dengan koma).
-  - **`KYZOAPI_URL` & `KYZOAPI_KEY`** – Diperlukan jika ingin menggunakan fitur `memora` dan `scraper`.
+## Konfigurasi (`.env`)
 
-## Catatan
+Salin `.env.example` menjadi `.env`, lalu atur variabel berikut sesuai kebutuhan:
 
-Jika bot mengalami kendala, atau bot ter-log out, maka hapus folder auth nya dengan:
+- `OWNER_NUMBERS` — Nomor WhatsApp owner (format `628xxx`, pisahkan dengan koma jika lebih dari satu).
+- `USE_PAIRING_CODE` — `true` untuk login pakai pairing code, atau `false` untuk scan QR code.
+- `GEMINI_API_KEYS` — Opsional, untuk fitur AI (`ai`). Mendukung banyak key dipisahkan koma.
+- `KYZOAPI_URL` & `KYZOAPI_KEY` — Opsional, untuk fitur `memora` dan `scraper`.
+
+## Reset Sesi
+
+Jika bot gagal konek atau sesi WhatsApp ter-logout, hapus folder `auth/` lalu jalankan ulang:
+
 ```bash
-rm -rf auth_info
+rm -rf auth
 ```
 
----
+## Lisensi
 
-## 📄 Lisensi
-
-Proyek ini dilisensikan di bawah **MIT License**
-
----
-
-<div align="center">
-
-Dibuat oleh [pikri69](https://github.com/pikri69/)<br>
-Jangan lupa bantu beri ⭐ ya!<br><br>
-<sub>Repository ini dibuat dengan bantuan AI.</sub>
-
-</div>
-
+[MIT](LICENSE) — dibuat oleh [pikri69](https://github.com/pikri69/).

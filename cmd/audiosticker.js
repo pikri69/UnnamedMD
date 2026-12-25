@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sticker } from '../lib/sticker.js';
 
-const MAX_AUDIO_DURATION = 8;
+const MAX_AUDIO_DURATION = 0; // 0 / null / Infinity = tanpa batas durasi (isi angka detik > 0 jika ingin membatasi)
 
 function varint(n) {
     const o = [];
@@ -30,10 +30,11 @@ function ld(f, body) {
 
 function toOpus(input, maxDuration = MAX_AUDIO_DURATION) {
     return new Promise((resolve, reject) => {
+        const durationLimit = Number(maxDuration);
         const p = spawn('ffmpeg', [
             '-v', 'error',
             '-i', 'pipe:0',
-            '-t', String(maxDuration),
+            ...(Number.isFinite(durationLimit) && durationLimit > 0 ? ['-t', String(durationLimit)] : []),
             '-vn',
             '-map_metadata', '-1',
             '-c:a', 'opus',
@@ -247,6 +248,8 @@ export default {
         await sock.sendMessage(from, { react: { text: '⏳', key: m.key } });
 
         try {
+            const isCrop = args.includes('-c') || args.includes('--crop');
+            const filteredArgs = args.filter(a => a !== '-c' && a !== '--crop');
             let visualBuf = null;
 
             if (isVisualTarget(m)) {
@@ -261,9 +264,9 @@ export default {
                     : await q.download().catch(() => null);
             }
 
-            if (!visualBuf && args[0] && /^https?:\/\//i.test(args[0])) {
+            if (!visualBuf && filteredArgs[0] && /^https?:\/\//i.test(filteredArgs[0])) {
                 try {
-                    const res = await axios.get(args[0], { responseType: 'arraybuffer', timeout: 15000 });
+                    const res = await axios.get(filteredArgs[0], { responseType: 'arraybuffer', timeout: 15000 });
                     visualBuf = Buffer.from(res.data);
                 } catch (e) {
                     console.warn('[AUDIOSTICKER] Gagal mengambil media dari URL:', e.message);
@@ -302,6 +305,7 @@ export default {
             }
 
             const stickerBuf = await sticker(visualBuf, {
+                type: isCrop ? 'crop' : 'full',
                 maxDuration: MAX_AUDIO_DURATION,
                 fps: 10,
                 quality: 60,

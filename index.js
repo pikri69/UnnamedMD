@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import {
     makeWASocket,
-    useMultiFileAuthState,
     DisconnectReason,
     downloadContentFromMessage,
     Browsers,
@@ -9,7 +8,6 @@ import {
     prepareWAMessageMedia,
     proto,
     generateMessageIDV2,
-    fetchLatestWaWebVersion,
     fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
 
@@ -29,10 +27,12 @@ const require = createRequire(import.meta.url);
 const baileys = require('@whiskeysockets/baileys/package.json');
 
 import _libIndex from './lib/index.js';
-const { AIRich, afterRead, Button, ButtonV2, Carousel, Toolkit, dmsg, isDeleteReaction, sticker, addExif, StickerTypes } = _libIndex;
+const { AIRich, afterRead, attachAlbum, makeHumanizer, Button, ButtonV2, Carousel, Toolkit, sticker, addExif, StickerTypes } = _libIndex;
 
 import _autoReload from './lib/autoReload.js';
 const { loadCommands, watchCommands } = _autoReload;
+
+import { useSqliteAuthState } from './lib/sqliteAuth.js';
 
 const env = (key, fallback = '') => {
     const v = process.env[key];
@@ -51,11 +51,12 @@ const envNum = (key, fallback = 0) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const DATA_DIR   = path.resolve(__dirname, env('DATA_DIR', 'data'));
-const LOGS_DIR   = path.resolve(__dirname, env('LOGS_DIR', 'logs'));
-const TMP_DIR    = path.resolve(__dirname, env('TMP_DIR', 'tmp'));
-const AUTH_DIR   = path.resolve(__dirname, env('AUTH_DIR', 'auth_info'));
-const STATS_PATH = path.join(DATA_DIR, 'commandHits.json');
+const DATA_DIR      = path.resolve(__dirname, env('DATA_DIR', 'data'));
+const LOGS_DIR      = path.resolve(__dirname, env('LOGS_DIR', 'logs'));
+const TMP_DIR       = path.resolve(__dirname, env('TMP_DIR', 'tmp'));
+const AUTH_DB       = path.resolve(__dirname, env('AUTH_DB', 'auth/auth.db'));
+const STATS_PATH    = path.join(DATA_DIR, 'commandHits.json');
+const CONTACTS_PATH = path.join(DATA_DIR, 'contacts.json');
 
 const READ_MORE    = String.fromCharCode(8206).repeat(4000);
 const OWNER_NAME   = env('OWNER_NAME', 'Unnamed');
@@ -63,12 +64,22 @@ const BOT_NAME     = env('BOT_NAME', 'UnnamedMD');
 const BROWSER_TYPE = env('BROWSER_TYPE', 'system').toLowerCase();
 const BROWSER_NAME = env('BROWSER_NAME', 'Chrome');
 
+const HUMANIZE_CONFIG = {
+    enabled: envBool('HUMANIZE_ENABLED', true),
+    minDelay: envNum('HUMANIZE_MIN_DELAY', 800),
+    maxDelay: envNum('HUMANIZE_MAX_DELAY', 2300),
+    typing: envBool('HUMANIZE_TYPING', true),
+    perCharMs: envNum('HUMANIZE_PER_CHAR_MS', 0),
+    maxTotal: envNum('HUMANIZE_MAX_TOTAL', 8000),
+};
+
 const STICKER_PACKNAME = process.env.STICKER_PACKNAME ?? 'UnnamedMD';
 const STICKER_AUTHOR   = process.env.STICKER_AUTHOR ?? 'Bot';
 
 const USE_PAIRING_CODE = envBool('USE_PAIRING_CODE', true);
 const PHONE_NUMBER     = env('PHONE_NUMBER', '');
 const EVAL_ENABLED     = envBool('EVAL_ENABLED', false);
+const MAX_MSG_AGE_SEC  = envNum('MAX_MSG_AGE_SEC', 120);
 
 let totalHits = 0;
 
@@ -77,6 +88,53 @@ let commandHitsMonth = null;
 
 const cooldowns = new Map();
 const commands = new Map();
+const contactMap = new Map();
+let contactsSaveTimer = null;
+
+const normalizeJid = (jid) => {
+    if (!jid || typeof jid !== 'string' || !jid.includes('@')) return '';
+    const [userPart, server] = jid.split('@');
+    const cleanUser = userPart.split(':')[0];
+    return cleanUser && server ? `${cleanUser}@${server}` : '';
+};
+
+function saveContacts() {
+    if (contactsSaveTimer) return;
+    contactsSaveTimer = setTimeout(() => {
+        contactsSaveTimer = null;
+        try {
+            fs.writeFileSync(CONTACTS_PATH, JSON.stringify(Object.fromEntries(contactMap), null, 2));
+        } catch (e) {
+            console.error('[CONTACTS SAVE]', e.message);
+        }
+    }, 1500);
+}
+
+function loadContacts() {
+    try {
+        const raw = fs.readFileSync(CONTACTS_PATH, 'utf8');
+        const data = JSON.parse(raw);
+        if (data && typeof data === 'object') {
+            for (const [k, v] of Object.entries(data)) {
+                if (v && typeof v === 'object') contactMap.set(k, v);
+            }
+        }
+    } catch {}
+}
+
+function upsertContact(jid, { name, notify } = {}) {
+    const clean = normalizeJid(jid);
+    if (!clean || clean.endsWith('@g.us') || clean === 'status@broadcast') return;
+    const prev = contactMap.get(clean) || {};
+    const next = {
+        name: (name && String(name).trim()) || prev.name || '',
+        notify: (notify && String(notify).trim()) || prev.notify || ''
+    };
+    if (!next.name && !next.notify) return;
+    if (prev.name === next.name && prev.notify === next.notify) return;
+    contactMap.set(clean, next);
+    saveContacts();
+}
 
 const OWNERS_FROM_ENV = env('OWNER_NUMBERS')
     .split(',')
@@ -97,8 +155,7 @@ const defaultConfig = {
     owners: OWNERS_FROM_ENV.length ? OWNERS_FROM_ENV : [''],
     prefixes: PREFIXES_FROM_ENV.length ? PREFIXES_FROM_ENV : ['.'],
     noPrefix: envBool('NO_PREFIX', false),
-    disabledCmds: DISABLED_CMDS_FROM_ENV,
-    dmsg: envBool('DMSG_ENABLED', true)
+    disabledCmds: DISABLED_CMDS_FROM_ENV
 };
 
 let config = { ...defaultConfig };
@@ -214,15 +271,38 @@ async function downloadMedia(content, type) {
     } catch { return null; }
 }
 
+async function resolveSenderJid(sock, rawJid, altJid) {
+    if (altJid && altJid.endsWith('@s.whatsapp.net')) {
+        return normalizeJid(altJid) || altJid;
+    }
+    const clean = normalizeJid(rawJid) || rawJid || '';
+    if (clean.endsWith('@lid')) {
+        try {
+            const pn = await sock.signalRepository?.lidMapping?.getPNForLID(clean);
+            if (pn) return normalizeJid(pn) || pn;
+        } catch {}
+    }
+    return clean;
+}
+
 async function serializeMessage(sock, m) {
     if (!m) return m;
     m.id = m.key?.id;
     m.chat = m.key?.remoteJid;
     m.isGroup = m.chat?.endsWith('@g.us') || false;
     m.fromMe = !!m.key?.fromMe;
-    m.sender = m.fromMe ? (sock.user?.id?.split(':')[0] + '@s.whatsapp.net') : (m.key?.participant || m.chat);
+    const rawSender = m.fromMe
+        ? (sock.user?.id?.split(':')[0] + '@s.whatsapp.net')
+        : (m.key?.participant || m.chat);
+    const altSender = m.fromMe
+        ? ''
+        : (m.isGroup ? m.key?.participantAlt : m.key?.remoteJidAlt);
+    m.rawSender = rawSender;
+    m.sender = await resolveSenderJid(sock, rawSender, altSender);
     m.senderNum = m.sender?.split('@')[0]?.split(':')[0] || '';
-    m.pushName = m.pushName || 'User';
+    const rawPush = m.pushName || m.notify || '';
+    m.rawPushName = rawPush;
+    m.pushName = rawPush || 'User';
 
     const msg = unwrapMessage(m.message);
     m.msg = msg;
@@ -240,10 +320,16 @@ async function serializeMessage(sock, m) {
             const qMsg = unwrapMessage(ctx.quotedMessage);
             const qType = Object.keys(qMsg || {})[0] || '';
             const qContent = qMsg ? qMsg[qType] : null;
+            const qSender = ctx.participant || (!m.isGroup && m.chat ? m.chat : undefined);
             m.quoted = {
                 id: ctx.stanzaId,
-                sender: ctx.participant,
-                senderNum: ctx.participant?.split('@')[0]?.split(':')[0] || '',
+                sender: qSender,
+                senderNum: qSender?.split('@')[0]?.split(':')[0] || '',
+                fromMe: !!(qSender && (
+                    qSender === m.sender ||
+                    (sock.user?.id && qSender.split(':')[0] === sock.user.id.split(':')[0]) ||
+                    (sock.user?.lid && qSender.split(':')[0] === sock.user.lid.split(':')[0])
+                )),
                 type: qType, msg: qContent, message: qMsg,
                 body: (qMsg?.conversation || qMsg?.extendedTextMessage?.text || qContent?.caption || qContent?.text || '').trim(),
                 mime: qContent?.mimetype || '',
@@ -315,7 +401,7 @@ async function startBot() {
             if (global.gc) global.gc();
         }
 
-        const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+        const { state, saveCreds } = await useSqliteAuthState(AUTH_DB);
 
         let pairingNum = '';
         let pairingRequested = false;
@@ -335,20 +421,25 @@ async function startBot() {
 
         const chosenBrowser = (platformMap[BROWSER_TYPE] || Browsers.ubuntu)(BROWSER_NAME);
 
-        const { version, isLatest } = await fetchLatestWaWebVersion().catch(() => fetchLatestBaileysVersion());
-        //console.log('[WA VERSION]', version, 'isLatest:', isLatest);
+        const { version } = await fetchLatestBaileysVersion();
 
         const sock = makeWASocket({
             version,
             auth: state,
             printQRInTerminal: false,
-            logger: pino({ level: envBool('BAILEYS_LOG', false) ? env('LOG_LEVEL', 'info') : 'silent' }),
+            logger: pino({ level: envBool('BAILEYS_LOG', true) ? env('LOG_LEVEL', 'warn') : 'silent' }),
             browser: chosenBrowser,
+            syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
+            keepAliveIntervalMs: 25000,
+            connectTimeoutMs: 60000,
+            retryRequestDelayMs: 2000,
+            getMessage: async () => undefined
         });
 
         sock.afterRead = (jid, content, opts = {}) => afterRead(sock, jid, content, opts);
+        attachAlbum(sock);
 
         sock.sendButton = async (jid, options = {}, quoted = null) => {
             const { title = '', body = '', footer = '', buttons = [], image = null } = options;
@@ -452,11 +543,42 @@ async function startBot() {
             return origSend(jid, content, options);
         };
 
+        makeHumanizer(sock, HUMANIZE_CONFIG);
+
         sockInstance = sock;
 
         sock.ev.on('creds.update', saveCreds);
 
+        const handleContacts = (contacts) => {
+            for (const c of contacts) {
+                const info = { name: c.name || '', notify: c.notify || c.verifiedName || '' };
+                if (c.id) upsertContact(c.id, info);
+                if (c.lid) upsertContact(c.lid, info);
+                if (c.phoneNumber) upsertContact(c.phoneNumber, info);
+            }
+        };
+        sock.ev.on('contacts.upsert', handleContacts);
+        sock.ev.on('contacts.update', handleContacts);
+
+        const handleChats = (chats) => {
+            for (const c of chats) {
+                if (c.id && !c.id.endsWith('@g.us') && c.name) {
+                    upsertContact(c.id, { name: c.name });
+                }
+            }
+        };
+        sock.ev.on('chats.upsert', handleChats);
+        sock.ev.on('chats.update', handleChats);
+
+        sock.ev.on('messaging-history.set', ({ contacts, chats }) => {
+            if (Array.isArray(contacts)) handleContacts(contacts);
+            if (Array.isArray(chats)) handleChats(chats);
+        });
+
         sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+            if (connection === 'connecting') {
+                return;
+            }
             if (qr) {
                 if (USE_PAIRING_CODE && pairingNum && !sock.authState.creds.registered && !pairingRequested) {
                     pairingRequested = true;
@@ -474,11 +596,15 @@ async function startBot() {
             }
             if (connection === 'open') {
                 cachedPairingNumber = '';
+                const waProfileName = sock.user?.name || sock.user?.verifiedName;
+                if (waProfileName) {
+                    if (sock.user?.id) upsertContact(sock.user.id, { notify: waProfileName });
+                    if (sock.user?.lid) upsertContact(sock.user.lid, { notify: waProfileName });
+                }
                 console.log(`[OK] Bot tersambung sebagai ${sock.user.id.split(':')[0]} (mode: ${mode})`);
             }
             if (connection === 'close') {
                 const reason = lastDisconnect?.error?.output?.statusCode;
-                // console.log(`[DISCONNECT] Code: ${reason}`);
                 console.log(`[DISCONNECT] Code: ${reason} | ${lastDisconnect?.error?.message || ''}`);
 
 
@@ -498,126 +624,128 @@ async function startBot() {
         });
 
         sock.ev.on('messages.upsert', async ({ messages, type }) => {
-            try {
-                let m = messages?.[0];
-                const from = m?.key?.remoteJid;
-                if (!m?.message || !from) return;
-
-                checkMonthlyReset();
-                m = await serializeMessage(sock, m);
-                const sender = m.sender;
-                const senderNum = m.senderNum;
-                const isOwner = m.key.fromMe || OWNERS.some(t => {
-                    const tNum = t.split('@')[0].split(':')[0];
-                    return sender === t || (senderNum && senderNum === tNum);
-                });
-
-                m.ai = new AIRich(sock);
-                const msg = m.msg;
-                if (!msg) return;
-
-                if (m.type === 'reactionMessage') {
-                    if (global.dmsg !== false && config.dmsg !== false && isOwner && isDeleteReaction(m)) {
-                        try {
-                            const targetKey = m.msg?.reactionMessage?.key || m.message?.reactionMessage?.key;
-                            const targetId = targetKey?.id;
-                            const targetChat = targetKey?.remoteJid || m.chat;
-                            const targetFromMe = targetKey?.fromMe;
-                            if (targetId && targetChat) {
-                                await dmsg(sock, targetChat, targetId, {
-                                    fromMe: targetFromMe,
-                                    suppressErrors: true,
-                                });
-                            }
-                        } catch (e) {
-                            console.warn('[DMSG] Error internal:', e?.message || e);
-                        }
-                        return;
-                    }
-                }
-
-                let selectedButtonId = msg.buttonsResponseMessage?.selectedButtonId ||
-                    msg.templateButtonReplyMessage?.selectedId || '';
-                if (!selectedButtonId && msg.interactiveResponseMessage) {
-                    try {
-                        const params = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}');
-                        selectedButtonId = params.id || params.row_id || '';
-                    } catch {}
-                }
-
-                const body = (m.body || selectedButtonId || '').trim();
-                if (!body) return;
-
-                if (EVAL_ENABLED && body.startsWith('>')) {
-                    if (!isOwner) return;
-                    const code = body.slice(1).trim();
-                    if (!code) return;
-                    const logs = [];
-                    const inspect = (await import('node:util')).inspect;
-                    const savedC = { log: console.log, error: console.error, warn: console.warn, info: console.info, debug: console.debug };
-                    const cap = (...a) => logs.push(a.map(x => typeof x === 'string' ? x : inspect(x, { depth: 2, breakLength: 100 })).join(' '));
-                    Object.assign(console, { log: cap, error: cap, warn: cap, info: cap, debug: cap });
-                    const store = global.__evalStore || (global.__evalStore = {});
-                    const set   = (k, v) => (store[k] = v);
-                    const get   = (k)    => store[k];
-                    const del   = (k)    => delete store[k];
-                    const list  = ()     => Object.keys(store).filter(k => !['set','get','del','list','clear'].includes(k) && !k.startsWith('__'));
-                    const clear = ()     => { for (const k of Object.keys(store)) if (!['set','get','del','list','clear'].includes(k) && !k.startsWith('__')) delete store[k]; };
-                    let res, err;
-                    try {
-                        const conn = sock;
-                        const settings = config;
-                        const saveSettings = saveConfig;
-                        const setMode = (n) => { mode = n; config.mode = n; saveConfig(config); };
-                        try { res = await eval(`(async () => (${code}))()`); }
-                        catch (_e1) { res = await eval(`(async () => { ${code} })()`); }
-                    } catch (e) { err = e; }
-                    finally { Object.assign(console, savedC); }
-                    let out = '';
-                    if (logs.length) out += logs.join('\n') + '\n';
-                    if (err) { out += String(err.stack || err.message || err); }
-                    else if (res !== undefined && res !== null) {
-                        out += typeof res === 'string' ? res : inspect(res, { depth: 3, colors: false, breakLength: 80, maxArrayLength: 50, maxStringLength: 1000 });
-                    }
-                    out = out.trim();
-                    if (!out) return;
-                    await sock.sendMessage(m.chat, { text: out.slice(0, 3500) }, { quoted: m }).catch(() => {});
-                    return;
-                }
-
-                if (mode === 'self' && !isOwner) return;
-                const prefixes = config.prefixes || ['.'];
-                const matchedPrefix = prefixes.find(p => body.startsWith(p));
-                let prefix = '', commandText = '';
-                if (matchedPrefix) { prefix = matchedPrefix; commandText = body.slice(prefix.length).trim(); }
-                else if (config.noPrefix) { commandText = body; }
-                else return;
-                if (!commandText) return;
-                const [command, ...args] = commandText.split(/\s+/);
-                const cmdName = command.toLowerCase();
-                if ((config.disabledCmds || []).includes(cmdName)) return;
-                const cmd = commands.get(cmdName);
-                if (!cmd) return;
-                const now = Date.now();
-                if (now - (cooldowns.get(sender) || 0) < COOLDOWN_TIME_MS) return;
-                cooldowns.set(sender, now);
-                totalHits++;
-                commandHits[cmdName] = (commandHits[cmdName] || 0) + 1;
-                saveCommandHits();
-                console.log(`[CMD] ${prefix}${cmdName} dari ${senderNum} (mode: ${mode})`);
+            if (!Array.isArray(messages)) return;
+            for (let rawMsg of messages) {
                 try {
-                    await cmd.execute({
-                        sock, m, from, sender, senderNum, isOwner, body, prefix, command: cmdName, args,
-                        totalHits, commandHits, botStartTime, mode, settings: config, saveSettings: saveConfig, sleep,
-                        unwrapMessage, runtime, formatMB, formatMb,
-                        axios, downloadContentFromMessage, baileysPkg: baileys, baileys, os, fs, sharp,
-                        sticker, addExif, StickerTypes,
-                        OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE, AIRich, Button, ButtonV2, Carousel, Toolkit,
-                        afterRead, dmsg,
-                        setMode: (n) => { mode = n; config.mode = n; saveConfig(config); }
+                    let m = rawMsg;
+                    const from = m?.key?.remoteJid;
+                    if (!m?.message || !from) continue;
+
+                    checkMonthlyReset();
+                    m = await serializeMessage(sock, m);
+                    const sender = m.sender;
+                    const senderNum = m.senderNum;
+                    if (m.rawPushName) {
+                        if (m.fromMe) {
+                            if (sender) upsertContact(sender, { notify: m.rawPushName });
+                            if (m.key?.participant) upsertContact(m.key.participant, { notify: m.rawPushName });
+                            if (sock.user?.lid) upsertContact(sock.user.lid, { notify: m.rawPushName });
+                        } else {
+                            if (sender) upsertContact(sender, { notify: m.rawPushName });
+                            if (m.key?.participant) upsertContact(m.key.participant, { notify: m.rawPushName });
+                            if (m.key?.participantAlt) upsertContact(m.key.participantAlt, { notify: m.rawPushName });
+                            if (m.key?.remoteJidAlt) upsertContact(m.key.remoteJidAlt, { notify: m.rawPushName });
+                            if (!m.isGroup) upsertContact(from, { notify: m.rawPushName });
+                        }
+                    }
+                    const isOwner = m.key.fromMe || OWNERS.some(t => {
+                        const tNum = t.split('@')[0].split(':')[0];
+                        return sender === t || (senderNum && senderNum === tNum);
                     });
-                } catch (err) { console.error('[EXECUTE ERROR]', err); }
-            } catch (err) { console.error('[MESSAGE ERROR]', err); }
+
+                    m.ai = new AIRich(sock);
+                    const msg = m.msg;
+                    if (!msg) continue;
+
+                    let selectedButtonId = msg.buttonsResponseMessage?.selectedButtonId ||
+                        msg.templateButtonReplyMessage?.selectedId || '';
+                    if (!selectedButtonId && msg.interactiveResponseMessage) {
+                        try {
+                            const params = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage?.paramsJson || '{}');
+                            selectedButtonId = params.id || params.row_id || '';
+                        } catch {}
+                    }
+
+                    const body = (m.body || selectedButtonId || '').trim();
+                    if (!body) continue;
+
+                    const msgTs = Number(m.messageTimestamp?.low ?? m.messageTimestamp ?? 0);
+                    if (MAX_MSG_AGE_SEC > 0 && msgTs > 0) {
+                        const msgAgeSec = Math.floor(Date.now() / 1000) - msgTs;
+                        if (msgAgeSec > MAX_MSG_AGE_SEC) continue;
+                    }
+
+                    if (EVAL_ENABLED && body.startsWith('>')) {
+                        if (!isOwner) continue;
+                        const code = body.slice(1).trim();
+                        if (!code) continue;
+                        const logs = [];
+                        const inspect = (await import('node:util')).inspect;
+                        const savedC = { log: console.log, error: console.error, warn: console.warn, info: console.info, debug: console.debug };
+                        const cap = (...a) => logs.push(a.map(x => typeof x === 'string' ? x : inspect(x, { depth: 2, breakLength: 100 })).join(' '));
+                        Object.assign(console, { log: cap, error: cap, warn: cap, info: cap, debug: cap });
+                        const store = global.__evalStore || (global.__evalStore = {});
+                        const set   = (k, v) => (store[k] = v);
+                        const get   = (k)    => store[k];
+                        const del   = (k)    => delete store[k];
+                        const list  = ()     => Object.keys(store).filter(k => !['set','get','del','list','clear'].includes(k) && !k.startsWith('__'));
+                        const clear = ()     => { for (const k of Object.keys(store)) if (!['set','get','del','list','clear'].includes(k) && !k.startsWith('__')) delete store[k]; };
+                        let res, err;
+                        try {
+                            const conn = sock;
+                            const settings = config;
+                            const saveSettings = saveConfig;
+                            const setMode = (n) => { mode = n; config.mode = n; saveConfig(config); };
+                            try { res = await eval(`(async () => (${code}))()`); }
+                            catch (_e1) { res = await eval(`(async () => { ${code} })()`); }
+                        } catch (e) { err = e; }
+                        finally { Object.assign(console, savedC); }
+                        let out = '';
+                        if (logs.length) out += logs.join('\n') + '\n';
+                        if (err) { out += String(err.stack || err.message || err); }
+                        else if (res !== undefined && res !== null) {
+                            out += typeof res === 'string' ? res : inspect(res, { depth: 3, colors: false, breakLength: 80, maxArrayLength: 50, maxStringLength: 1000 });
+                        }
+                        out = out.trim();
+                        if (!out) continue;
+                        await sock.sendMessage(m.chat, { text: out.slice(0, 3500) }, { quoted: m }).catch(() => {});
+                        continue;
+                    }
+
+                    if (mode === 'self' && !isOwner) continue;
+                    const prefixes = config.prefixes || ['.'];
+                    const matchedPrefix = prefixes.find(p => body.startsWith(p));
+                    let prefix = '', commandText = '';
+                    if (matchedPrefix) { prefix = matchedPrefix; commandText = body.slice(prefix.length).trim(); }
+                    else if (config.noPrefix) { commandText = body; }
+                    else continue;
+                    if (!commandText) continue;
+                    const [command, ...args] = commandText.split(/\s+/);
+                    const cmdName = command.toLowerCase();
+                    if ((config.disabledCmds || []).includes(cmdName)) continue;
+                    const cmd = commands.get(cmdName);
+                    if (!cmd) continue;
+                    const now = Date.now();
+                    if (now - (cooldowns.get(sender) || 0) < COOLDOWN_TIME_MS) continue;
+                    cooldowns.set(sender, now);
+                    totalHits++;
+                    commandHits[cmdName] = (commandHits[cmdName] || 0) + 1;
+                    saveCommandHits();
+                    console.log(`[CMD] ${prefix}${cmdName} dari ${senderNum} (mode: ${mode})`);
+                    try {
+                        await cmd.execute({
+                            sock, m, from, sender, senderNum, isOwner, body, prefix, command: cmdName, args,
+                            totalHits, commandHits, botStartTime, mode, settings: config, saveSettings: saveConfig, sleep,
+                            unwrapMessage, runtime, formatMB, formatMb,
+                            axios, downloadContentFromMessage, baileysPkg: baileys, baileys, os, fs, sharp,
+                            sticker, addExif, StickerTypes, contactMap,
+                            OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE, AIRich, Button, ButtonV2, Carousel, Toolkit,
+                            afterRead,
+                            setMode: (n) => { mode = n; config.mode = n; saveConfig(config); }
+                        });
+                    } catch (err) { console.error('[EXECUTE ERROR]', err); }
+                } catch (err) { console.error('[MESSAGE ERROR]', err); }
+            }
         });
 
     } catch (err) {
@@ -628,10 +756,13 @@ async function startBot() {
 
 (async () => {
     loadCommandHits();
+    loadContacts();
     config = await getConfig();
     ({ mode = 'public', cooldown: COOLDOWN_TIME_MS = 1000, owners: OWNERS = [] } = config);
-    await loadCommands(commands, getConfig);
-    watchCommands(commands, getConfig);
     console.log('Starting bot...');
+    const cmdLoadPromise = loadCommands(commands, getConfig).then(() => {
+        watchCommands(commands, getConfig);
+    });
     startBot();
+    await cmdLoadPromise;
 })();

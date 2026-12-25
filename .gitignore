@@ -7,6 +7,7 @@ node_modules/
 !.env.example
 
 # WhatsApp Baileys Auth Session
+auth/
 auth_info/
 baileys_auth_info/
 
@@ -21,7 +22,7 @@ tmp/
 core
 .tmp-scraper
 
-# Backups & Residu
+# Backups
 .bak/
 *.bak
 _*
@@ -34,3 +35,4 @@ output/*
 # OS & Editor Files
 .DS_Store
 Thumbs.db
+jsconfig.js

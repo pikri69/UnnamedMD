@@ -41,7 +41,7 @@ const WaveformFactory = {
 };
 export default {
     name: 'vnwave',
-    aliases: ['vncustom', 'pttwave', 'wave'],
+    aliases: ['vncustom', 'pttwave', 'wave', 'waveform'],
     category: 'tools',
     desc: 'Kirim ulang Voice Note dengan kustomisasi visual waveform',
     async execute({ sock, from, m, args }) {

@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-import __mod1__ from 'yt-dlp-exec';
+import __mod1__ from '../lib/ytdlp.js';
 const { create } = __mod1__;
 const youtubeDl = create('yt-dlp');
 import path from 'path';
@@ -88,14 +88,21 @@ export default {
                 subtitle: 'youtube',
                 body: 'Silakan pilih format media yang ingin diunduh:',
                 buttons: [
-                    { id: `${prefix}${command} video${url}`, text: 'Video 📹' },
-                    { id: `${prefix}${command} audio${url}`, text: 'Audio 🎵' }
+                    { id: `${prefix}${command} video ${url}`, text: 'Video 📹' },
+                    { id: `${prefix}${command} audio ${url}`, text: 'Audio 🎵' }
                 ]
             }, m);
         }
 
         const tempDir = path.join(os.tmpdir(), `ytdl_${Date.now()}`);
         if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+
+        const cookieCandidates = [
+            path.join(process.cwd(), 'cookies.txt'),
+            path.join(__dirname, '../cookies.txt'),
+            path.join(__dirname, '../../cookies.txt')
+        ];
+        const cookiesPath = cookieCandidates.find(p => fs.existsSync(p));
 
         try {
             await sock.sendMessage(from, { react: { text: '⏳', key: m.key } });
@@ -106,12 +113,16 @@ export default {
             if (isPost) {
                 images = await getYoutubePostImages(url);
             } else {
-                const info = await youtubeDl(url.trim(), {
+                const infoOptions = {
                     dumpSingleJson: true,
+                    ignoreNoFormatsError: true,
                     noWarnings: true,
                     noCheckCertificate: true,
                     jsRuntimes: 'node'
-                });
+                };
+                if (cookiesPath) infoOptions.cookies = cookiesPath;
+
+                const info = await youtubeDl(url.trim(), infoOptions);
 
                 if (info._type === 'playlist' || (info.thumbnails && !info.formats)) {
                     isPost = true;
@@ -147,7 +158,7 @@ export default {
                                 name: 'quick_reply',
                                 buttonParamsJson: JSON.stringify({
                                     display_text: '⬅️ Halaman Prev',
-                                    id: `${prefix}${command} prev ${url}${page - 1}`
+                                    id: `${prefix}${command} prev ${url} ${page - 1}`
                                 })
                             });
                         }
@@ -156,7 +167,7 @@ export default {
                                 name: 'quick_reply',
                                 buttonParamsJson: JSON.stringify({
                                     display_text: 'Halaman Next ➡️',
-                                    id: `${prefix}${command} next ${url}${page + 1}`
+                                    id: `${prefix}${command} next ${url} ${page + 1}`
                                 })
                             });
                         }
@@ -190,16 +201,17 @@ export default {
                     newline: true,
                     noWarnings: true,
                     noCheckCertificate: true,
-                    concurrentFragments: 8,
+                    concurrentFragments: 1,
                     jsRuntimes: 'node'
                 };
+                if (cookiesPath) options.cookies = cookiesPath;
 
                 if (isAudio) {
-                    options.format = 'ba[ext=m4a]/ba';
+                    options.format = 'ba[ext=m4a]/ba/b';
                     options.extractAudio = true;
                     options.audioFormat = 'm4a';
                 } else {
-                    options.format = 'bv*[vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/best';
+                    options.format = 'bv*[vcodec^=avc]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b';
                     options.mergeOutputFormat = 'mp4';
                 }
 

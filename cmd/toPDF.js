@@ -1,31 +1,28 @@
 import PDFDocument from 'pdfkit';
-
-const albumCache = new Map();
-const albumTimeouts = new Map();
-
-const ALBUM_TIMEOUT = 60_000;
+import sharp from 'sharp';
+import { getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
+import { attachAlbum, downloadAlbumMedia, isAlbumMessage } from '../lib/index.js';
 
 const A4_WIDTH = 595.28;
 const A4_HEIGHT = 841.89;
 const MARGIN = 30;
 
-function getCacheKey(from, sender) {
-    return `${from}:${sender}`;
+function sanitizeFileName(name, fallback = 'document') {
+    const cleaned = String(name || '')
+        .trim()
+        .replace(/\.pdf$/i, '')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .slice(0, 80);
+    return `${cleaned || fallback}.pdf`;
 }
 
-function resetAlbumTimeout(cacheKey) {
-    const previous = albumTimeouts.get(cacheKey);
-
-    if (previous) {
-        clearTimeout(previous);
+async function normalizeImageForPDF(buffer) {
+    const img = sharp(buffer).rotate();
+    const meta = await img.metadata();
+    if (meta.hasAlpha) {
+        return img.png().toBuffer();
     }
-
-    const timeout = setTimeout(() => {
-        albumCache.delete(cacheKey);
-        albumTimeouts.delete(cacheKey);
-    }, ALBUM_TIMEOUT);
-
-    albumTimeouts.set(cacheKey, timeout);
+    return img.jpeg({ quality: 92 }).toBuffer();
 }
 
 function createPDF(images) {
@@ -33,80 +30,69 @@ function createPDF(images) {
         try {
             const doc = new PDFDocument({
                 size: 'A4',
-                margins: {
-                    top: MARGIN,
-                    bottom: MARGIN,
-                    left: MARGIN,
-                    right: MARGIN
-                },
+                margins: { top: MARGIN, bottom: MARGIN, left: MARGIN, right: MARGIN },
                 autoFirstPage: false,
-                compress: true
+                compress: true,
             });
 
             const chunks = [];
-
-            doc.on('data', chunk => chunks.push(chunk));
-
-            doc.on('end', () => {
-                resolve(Buffer.concat(chunks));
-            });
-
+            doc.on('data', (chunk) => chunks.push(chunk));
+            doc.on('end', () => resolve(Buffer.concat(chunks)));
             doc.on('error', reject);
 
             for (const image of images) {
                 doc.addPage({
                     size: 'A4',
-                    margins: {
-                        top: MARGIN,
-                        bottom: MARGIN,
-                        left: MARGIN,
-                        right: MARGIN
-                    }
+                    margins: { top: MARGIN, bottom: MARGIN, left: MARGIN, right: MARGIN },
                 });
 
-                doc.image(
-                    image,
-                    MARGIN,
-                    MARGIN,
-                    {
-                        fit: [
-                            A4_WIDTH - MARGIN * 2,
-                            A4_HEIGHT - MARGIN * 2
-                        ],
-                        align: 'center',
-                        valign: 'center'
-                    }
-                );
+                doc.image(image, MARGIN, MARGIN, {
+                    fit: [A4_WIDTH - MARGIN * 2, A4_HEIGHT - MARGIN * 2],
+                    align: 'center',
+                    valign: 'center',
+                });
             }
 
             doc.end();
-
         } catch (error) {
             reject(error);
         }
     });
 }
 
-async function downloadImage(m) {
+async function buildAndSendPDF(sock, from, m, rawBuffers, fileName) {
+    const normalized = [];
+    for (const buf of rawBuffers) {
+        try {
+            normalized.push(await normalizeImageForPDF(buf));
+        } catch {
+            // Abaikan format media yang tidak didukung/rusak
+        }
+    }
+    if (normalized.length === 0) return false;
+
+    const pdfBuffer = await createPDF(normalized);
+    await sock.sendMessage(
+        from,
+        {
+            document: pdfBuffer,
+            mimetype: 'application/pdf',
+            fileName,
+        },
+        { quoted: m }
+    );
+    return true;
+}
+
+async function downloadSingleImage(m) {
     if (m.isImage && typeof m.download === 'function') {
         const buffer = await m.download();
-
-        if (Buffer.isBuffer(buffer)) {
-            return buffer;
-        }
+        if (Buffer.isBuffer(buffer)) return buffer;
     }
-
-    if (
-        m.quoted?.isImage &&
-        typeof m.quoted.download === 'function'
-    ) {
+    if (m.quoted?.isImage && typeof m.quoted.download === 'function') {
         const buffer = await m.quoted.download();
-
-        if (Buffer.isBuffer(buffer)) {
-            return buffer;
-        }
+        if (Buffer.isBuffer(buffer)) return buffer;
     }
-
     return null;
 }
 
@@ -114,131 +100,50 @@ export default {
     name: 'topdf',
     aliases: ['pdf'],
 
-    async execute(ctx) {
-        const {
-            sock,
-            m,
-            from,
-            sender,
-            args
-        } = ctx;
+    async execute({ sock, m, from, args = [] }) {
+        attachAlbum(sock);
 
-        const action = (args[0] || '').toLowerCase();
+        // 1. Reply ke albumMessage (atau salah satu item di album) -> otomatis gabung semua foto
+        const album = sock.getAlbumFromReply(m);
+        if (album) {
+            const imageItems = album.media.filter((item) => {
+                const type = getContentType(normalizeMessageContent(item?.message));
+                return type === 'imageMessage';
+            });
 
-        const cacheKey = getCacheKey(from, sender);
-
-        if (action === 'merge') {
-            const cached = albumCache.get(cacheKey);
-
-            if (!cached || cached.size === 0) {
-                return;
-            }
+            if (imageItems.length === 0) return;
 
             try {
-                const sortedImages = [...cached.entries()]
-                    .sort((a, b) => a[0] - b[0])
-                    .map(([page, buffer]) => buffer);
+                const downloaded = await downloadAlbumMedia(imageItems, sock);
+                const buffers = downloaded.map((d) => d.buffer).filter(Buffer.isBuffer);
+                if (buffers.length === 0) return;
 
-                const pdfBuffer = await createPDF(sortedImages);
-
-                await sock.sendMessage(
-                    from,
-                    {
-                        document: pdfBuffer,
-                        mimetype: 'application/pdf',
-                        fileName: 'album.pdf'
-                    },
-                    {
-                        quoted: m
-                    }
-                );
-
-                albumCache.delete(cacheKey);
-
-                const timeout = albumTimeouts.get(cacheKey);
-
-                if (timeout) {
-                    clearTimeout(timeout);
-                    albumTimeouts.delete(cacheKey);
-                }
-
+                const albumCaption = album.albumMessage?.caption?.trim();
+                const fileName = sanitizeFileName(args.join(' ') || albumCaption, 'album');
+                await buildAndSendPDF(sock, from, m, buffers, fileName);
             } catch (error) {
-                console.error('[TOPDF MERGE ERROR]', error);
-
-                return m.reply(
-                    '❌ Gagal membuat PDF:\n' +
-                    error.message
-                );
+                console.error('[TOPDF ALBUM ERROR]', error);
+                return m.reply(`❌ Gagal mengonversi album ke PDF:\n${error.message}`);
             }
-
             return;
         }
 
-        const imageBuffer = await downloadImage(m);
-
-        if (!imageBuffer) {
-            return m.reply(
-                '❌ Gambar tidak ditemukan.\n\n' +
-                'Reply foto dengan .topdf\n' +
-                'Atau gunakan caption .topdf 1, .topdf 2, dst.'
-            );
+        // Fallback jika reply ke albumMessage yang masuk sebelum bot mencatat itemnya
+        const quotedContent = normalizeMessageContent(m.quoted?.message);
+        if (m.quoted && isAlbumMessage({ message: quotedContent })) {
+            return m.reply('⚠️ Album terdeteksi, tetapi item fotonya belum tercatat di memori bot.');
         }
 
-        if (!action) {
-            try {
-                const pdfBuffer = await createPDF([
-                    imageBuffer
-                ]);
+        // 2. Foto tunggal (kirim dengan caption atau reply ke foto)
+        const imageBuffer = await downloadSingleImage(m);
+        if (!imageBuffer) return;
 
-                await sock.sendMessage(
-                    from,
-                    {
-                        document: pdfBuffer,
-                        mimetype: 'application/pdf',
-                        fileName: 'image.pdf'
-                    },
-                    {
-                        quoted: m
-                    }
-                );
-
-            } catch (error) {
-                console.error('[TOPDF ERROR]', error);
-
-                return m.reply(
-                    '❌ Gagal mengonversi gambar:\n' +
-                    error.message
-                );
-            }
-
-            return;
+        try {
+            const fileName = sanitizeFileName(args.join(' '), 'image');
+            await buildAndSendPDF(sock, from, m, [imageBuffer], fileName);
+        } catch (error) {
+            console.error('[TOPDF ERROR]', error);
+            return m.reply(`❌ Gagal mengonversi gambar:\n${error.message}`);
         }
-
-        const pageNumber = Number(action);
-
-        if (
-            !Number.isInteger(pageNumber) ||
-            pageNumber < 1
-        ) {
-            return m.reply(
-                '❌ Nomor halaman tidak valid.\n\n' +
-                'Contoh:\n' +
-                '.topdf 1\n' +
-                '.topdf 2\n' +
-                '.topdf 3'
-            );
-        }
-
-        if (!albumCache.has(cacheKey)) {
-            albumCache.set(cacheKey, new Map());
-        }
-
-        const cached = albumCache.get(cacheKey);
-
-        cached.set(pageNumber, imageBuffer);
-
-        resetAlbumTimeout(cacheKey);
-
-        return;
-    }
+    },
 };

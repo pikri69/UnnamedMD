@@ -9,7 +9,7 @@ import os from 'node:os';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-import _ytdlp from 'yt-dlp-exec';
+import _ytdlp from '../lib/ytdlp.js';
 const { create } = _ytdlp;
 const youtubeDl = create('yt-dlp');
 
@@ -24,12 +24,6 @@ try {
     console.error('[AI] Gagal memuat airich.js:', e.message);
 }
 
-/*const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-
-// Cookie path: bot/cookies.txt
-const COOKIE_PATH = path.join(__dirname, '..', '_cookie.txt');
-*/
 const env = (k, fb = '') => (process.env[k] ?? fb).trim();
 const envNum = (k, fb = 0) => {
     const v = Number(env(k));
@@ -616,8 +610,7 @@ const handlerFunction = async (ctx) => {
 };
 export default {
     name: 'ai',
-    command: ['ai'],
-    aliases: ['ai'],
+    aliases: [],
     execute: handlerFunction,
     run: handlerFunction
 };

@@ -35,8 +35,15 @@ export default {
             for await (const chunk of stream) chunks.push(Buffer.from(chunk));
             const buffer = Buffer.concat(chunks);
 
-            const rawText = args.join(' ').trim();
+            const isCrop = args.includes('-c') || args.includes('--crop');
+            const filteredArgs = args.filter(a => a !== '-c' && a !== '--crop');
+
+            const rawText = filteredArgs.join(' ').trim();
             const options = {};
+            if (isCrop) {
+                options.type = 'crop';
+                options.forceFfmpeg = true;
+            }
             if (rawText) {
                 const [pack, author] = rawText.split('|').map(s => s.trim());
                 if (pack) options.packname = pack;
