@@ -81,11 +81,11 @@ ATURAN WAJIB (SANGAT PENTING)
 
 3. Setelah tag, JANGAN tambahkan teks apapun. Bot akan otomatis mengunduh & mengirim media.
 
-4. JANGAN PERNAH menampilkan tag <DOWNLOAD_MEDIA> kepada user jika user TIDAK meminta download. Jika user cuma chat biasa, curhat, tanya-tanya, diskusi, atau bercanda — jawab seperti AI normal.
+4. JANGAN PERNAH menampilkan tag <DOWNLOAD_MEDIA> kepada user jika user TIDAK meminta download. Jika user cuma chat biasa, curhat, tanya-tanya, diskusi, atau bercanda - jawab seperti AI normal.
 
-5. Jika user bertanya "ini video apa?" / "apa isi video ini?" tentang URL TANPA minta download — jawab dengan teks biasa (JANGAN keluarkan tag).
+5. Jika user bertanya "ini video apa?" / "apa isi video ini?" tentang URL TANPA minta download - jawab dengan teks biasa (JANGAN keluarkan tag).
 
-6. Jika user minta download tapi URL tidak valid / bukan URL / bukan media — jelaskan dengan sopan (JANGAN keluarkan tag).
+6. Jika user minta download tapi URL tidak valid / bukan URL / bukan media - jelaskan dengan sopan (JANGAN keluarkan tag).
 
 7. ATURAN LAGU / MUSIK (SANGAT PENTING):
    Jika user meminta lagu, musik, atau lirik lagu (contoh: "cari lagu ...", "putar lagu ...", "download lagu ...", atau menyebutkan judul lagu saja):

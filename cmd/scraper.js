@@ -663,7 +663,7 @@ export default {
             if (!airich) return;
             try {
                 airich.addStep({
-                    header: `Step ${stepCount} — ${header}`,
+                    header: `Step ${stepCount} - ${header}`,
                     body: String(body)
                 });
                 if (!sent) {

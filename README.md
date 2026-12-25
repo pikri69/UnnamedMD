@@ -74,10 +74,10 @@ package.json  # Daftar dependensi
 
 Salin `.env.example` menjadi `.env`, lalu atur variabel berikut sesuai kebutuhan:
 
-- `OWNER_NUMBERS` — Nomor WhatsApp owner (format `628xxx`, pisahkan dengan koma jika lebih dari satu).
-- `USE_PAIRING_CODE` — `true` untuk login pakai pairing code, atau `false` untuk scan QR code.
-- `GEMINI_API_KEYS` — Opsional, untuk fitur AI (`ai`). Mendukung banyak key dipisahkan koma.
-- `KYZOAPI_URL` & `KYZOAPI_KEY` — Opsional, untuk fitur `memora` dan `scraper`.
+- `OWNER_NUMBERS` - Nomor WhatsApp owner (format `628xxx`, pisahkan dengan koma jika lebih dari satu).
+- `USE_PAIRING_CODE` - `true` untuk login pakai pairing code, atau `false` untuk scan QR code.
+- `GEMINI_API_KEYS` - Opsional, untuk fitur AI (`ai`). Mendukung banyak key dipisahkan koma.
+- `KYZOAPI_URL` & `KYZOAPI_KEY` - Opsional, untuk fitur `memora` dan `scraper`.
 
 ## Reset Sesi
 
@@ -89,4 +89,4 @@ rm -rf auth
 
 ## Lisensi
 
-[MIT](LICENSE) — dibuat oleh [pikri69](https://github.com/pikri69/).
+[MIT](LICENSE) - dibuat oleh [pikri69](https://github.com/pikri69/).
