@@ -27,11 +27,12 @@ const require = createRequire(import.meta.url);
 const baileys = require('@whiskeysockets/baileys/package.json');
 
 import _libIndex from './lib/index.js';
-const { AIRich, afterRead, attachAlbum, makeHumanizer, Button, ButtonV2, Carousel, Toolkit, sticker, addExif, StickerTypes } = _libIndex;
+const { AIRich, attachAlbum, makeHumanizer, Button, ButtonV2, Carousel, Toolkit, sticker, addExif, StickerTypes } = _libIndex;
 
 import _autoReload from './lib/autoReload.js';
 const { loadCommands, watchCommands } = _autoReload;
 
+import { attachLastKey } from './lib/lastKey.js';
 import { useSqliteAuthState } from './lib/sqliteAuth.js';
 
 const env = (key, fallback = '') => {
@@ -90,6 +91,7 @@ const cooldowns = new Map();
 const commands = new Map();
 const contactMap = new Map();
 let contactsSaveTimer = null;
+let statsSaveTimer = null;
 
 const normalizeJid = (jid) => {
     if (!jid || typeof jid !== 'string' || !jid.includes('@')) return '';
@@ -98,16 +100,21 @@ const normalizeJid = (jid) => {
     return cleanUser && server ? `${cleanUser}@${server}` : '';
 };
 
+function saveContactsNow() {
+    if (contactsSaveTimer) {
+        clearTimeout(contactsSaveTimer);
+        contactsSaveTimer = null;
+    }
+    try {
+        fs.writeFileSync(CONTACTS_PATH, JSON.stringify(Object.fromEntries(contactMap), null, 2));
+    } catch (e) {
+        console.error('[CONTACTS SAVE]', e.message);
+    }
+}
+
 function saveContacts() {
     if (contactsSaveTimer) return;
-    contactsSaveTimer = setTimeout(() => {
-        contactsSaveTimer = null;
-        try {
-            fs.writeFileSync(CONTACTS_PATH, JSON.stringify(Object.fromEntries(contactMap), null, 2));
-        } catch (e) {
-            console.error('[CONTACTS SAVE]', e.message);
-        }
-    }, 1500);
+    contactsSaveTimer = setTimeout(saveContactsNow, 1500);
 }
 
 function loadContacts() {
@@ -163,13 +170,19 @@ let { mode, cooldown: COOLDOWN_TIME_MS, owners: OWNERS } = config;
 const botStartTime = Date.now();
 let sockInstance = null;
 let cachedPairingNumber = '';
+let isStarting = false;
+let reconnectTimer = null;
 
 const monthKey = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 
-function saveCommandHits() {
+function saveCommandHitsNow() {
+    if (statsSaveTimer) {
+        clearTimeout(statsSaveTimer);
+        statsSaveTimer = null;
+    }
     try {
         fs.writeFileSync(STATS_PATH, JSON.stringify({
             month: commandHitsMonth || monthKey(),
@@ -178,6 +191,11 @@ function saveCommandHits() {
     } catch (e) {
         console.error('[STATS SAVE]', e.message);
     }
+}
+
+function saveCommandHits() {
+    if (statsSaveTimer) return;
+    statsSaveTimer = setTimeout(saveCommandHitsNow, 1500);
 }
 
 function loadCommandHits() {
@@ -227,15 +245,15 @@ setInterval(async () => {
             if (now - stat.mtimeMs > 300000) await fsP.rm(fp, { recursive: true, force: true }).catch(() => {});
         }
     } catch {}
-}, 600000);
+}, 600000).unref();
 
 setInterval(() => {
     const now = Date.now();
     for (const [k, ts] of cooldowns.entries()) if (now - ts > Math.max(COOLDOWN_TIME_MS * 10, 10000)) cooldowns.delete(k);
-}, 10000);
+}, 10000).unref();
 
 async function getConfig() {
-    return { ...defaultConfig };
+    return { ...config };
 }
 
 async function saveConfig(data) {
@@ -387,13 +405,28 @@ process.on('unhandledRejection', (r) => console.error('[Unhandled]', r));
 
 const exitApp = (sig) => {
     console.log(`\n[INFO] Sinyal ${sig} diterima. Keluar...`);
-    try { saveCommandHits(); } catch {}
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    try { saveCommandHitsNow(); } catch {}
+    try { saveContactsNow(); } catch {}
     if (sockInstance) { try { sockInstance.ev.removeAllListeners(); sockInstance.ws?.close(); } catch {} }
     setTimeout(() => process.exit(0), 50);
 };
 ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach(sig => process.on(sig, () => exitApp(sig)));
 
+function scheduleReconnect(delayMs = 5000) {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        startBot();
+    }, delayMs);
+}
+
 async function startBot() {
+    if (isStarting) return;
+    isStarting = true;
     try {
         if (sockInstance) {
             try { sockInstance.ev.removeAllListeners(); sockInstance.ws?.close(); } catch {}
@@ -438,7 +471,7 @@ async function startBot() {
             getMessage: async () => undefined
         });
 
-        sock.afterRead = (jid, content, opts = {}) => afterRead(sock, jid, content, opts);
+        attachLastKey(sock);
         attachAlbum(sock);
 
         sock.sendButton = async (jid, options = {}, quoted = null) => {
@@ -499,6 +532,18 @@ async function startBot() {
             return btn2.send(jid);
         };
 
+        const STICKER_OPT_DEFAULTS = {
+            categories: [''],
+            quality: 75,
+            background: '#00000000',
+            extra: {},
+            fps: 12,
+            maxDuration: 8,
+            forceFfmpeg: false,
+            trimLastFrame: false,
+            maxFrameDelayMs: null
+        };
+
         const origSend = sock.sendMessage.bind(sock);
         sock.sendMessage = async (jid, content, options = {}) => {
             if (content && typeof content === 'object' && content.sticker && !content.skipStickerOverride) {
@@ -506,37 +551,20 @@ async function startBot() {
                     ? content.sticker.url
                     : content.sticker;
 
-                const packname = content.packname ?? options.packname ?? STICKER_PACKNAME;
-                const author = content.author ?? options.author ?? STICKER_AUTHOR;
                 const stickerOpts = {
-                    packname,
-                    author,
-                    categories: content.categories ?? options.categories ?? [''],
+                    packname: content.packname ?? options.packname ?? STICKER_PACKNAME,
+                    author: content.author ?? options.author ?? STICKER_AUTHOR,
                     type: content.stickerType ?? options.stickerType ?? 'full',
-                    quality: content.quality ?? options.quality ?? 75,
-                    background: content.background ?? options.background ?? '#00000000',
-                    extra: content.extra ?? options.extra ?? {},
-                    fps: content.fps ?? options.fps ?? 12,
-                    maxDuration: content.maxDuration ?? options.maxDuration ?? 8,
-                    forceFfmpeg: content.forceFfmpeg ?? options.forceFfmpeg ?? false,
-                    trimLastFrame: content.trimLastFrame ?? options.trimLastFrame ?? false,
-                    maxFrameDelayMs: content.maxFrameDelayMs ?? options.maxFrameDelayMs ?? null
                 };
+                for (const [k, def] of Object.entries(STICKER_OPT_DEFAULTS)) {
+                    stickerOpts[k] = content[k] ?? options[k] ?? def;
+                }
 
                 const stickerBuf = await sticker(rawInput, stickerOpts);
                 const cleanContent = { ...content, sticker: stickerBuf };
-                delete cleanContent.packname;
-                delete cleanContent.author;
-                delete cleanContent.categories;
-                delete cleanContent.stickerType;
-                delete cleanContent.quality;
-                delete cleanContent.background;
-                delete cleanContent.extra;
-                delete cleanContent.fps;
-                delete cleanContent.maxDuration;
-                delete cleanContent.forceFfmpeg;
-                delete cleanContent.trimLastFrame;
-                delete cleanContent.maxFrameDelayMs;
+                for (const k of ['packname', 'author', 'stickerType', 'skipStickerOverride', ...Object.keys(STICKER_OPT_DEFAULTS)]) {
+                    delete cleanContent[k];
+                }
 
                 return origSend(jid, cleanContent, options);
             }
@@ -619,7 +647,7 @@ async function startBot() {
                 }
 
                 console.log('Reconnect dalam 5 detik...');
-                setTimeout(() => startBot(), 5000);
+                scheduleReconnect(5000);
             }
         });
 
@@ -740,7 +768,6 @@ async function startBot() {
                             axios, downloadContentFromMessage, baileysPkg: baileys, baileys, os, fs, sharp,
                             sticker, addExif, StickerTypes, contactMap,
                             OWNER_NAME, BOT_NAME, READ_MORE, BROWSER_TYPE, AIRich, Button, ButtonV2, Carousel, Toolkit,
-                            afterRead,
                             setMode: (n) => { mode = n; config.mode = n; saveConfig(config); }
                         });
                     } catch (err) { console.error('[EXECUTE ERROR]', err); }
@@ -750,7 +777,9 @@ async function startBot() {
 
     } catch (err) {
         console.error('[STARTBOT ERROR]', err);
-        setTimeout(() => startBot(), 5000);
+        scheduleReconnect(5000);
+    } finally {
+        isStarting = false;
     }
 }
 

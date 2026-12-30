@@ -6,7 +6,6 @@
 */
 import axios from 'axios';
 import crypto from 'node:crypto';
-import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -17,8 +16,8 @@ import airichMod from '../lib/airich.js';
 const { AIRich } = airichMod;
 const execFileAsync = promisify(execFile);
 
-const API_URL = 'https://rizkyrohan.ai.id/api/memoraAi';
-const API_KEY = 'kyzo_8c654bff7c735cff';
+const API_URL = process.env.KYZOAPI_URL ? `${process.env.KYZOAPI_URL.replace(/\/$/, '')}/api/memoraAi` : 'https://rizkyrohan.ai.id/api/memoraAi';
+const API_KEY = process.env.KYZOAPI_KEY || '';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const headers = {

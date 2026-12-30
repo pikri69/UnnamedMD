@@ -68,7 +68,6 @@ export default {
 • \`.clck <url>\` : Pendekkan link URL
 • \`.doc\` / \`.ocr\` : Ekstrak teks dari gambar/dokumen
 • \`.topdf\` : Konversi gambar/teks menjadi PDF
-• \`.rvo\` : Buka media View Once
 • \`.getpp <nomor>\` : Ambil foto profil target
 • \`.scraper\` : Alat bantu scraping web
 

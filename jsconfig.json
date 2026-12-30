@@ -12,10 +12,11 @@
   },
   "exclude": [
     "node_modules",
-    "auth_info",
+    "auth",
     "tmp",
     "logs",
     "assets",
-    "data"
+    "data",
+    ".bak"
   ]
 }
