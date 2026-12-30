@@ -35,4 +35,4 @@ output/*
 # OS & Editor Files
 .DS_Store
 Thumbs.db
-jsconfig.js
+jsconfig.json
